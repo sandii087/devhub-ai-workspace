@@ -1,13 +1,20 @@
 # Dependencies
-.env*
-*.pem
-*.key
-*.cert
+node_modules/
+pnpm-store/
+.yarn/installations/
 
-# PyCache
-__pycache__/
-*.pyc
-*.pyo
+# Next.js
+/.next/
+/out/
+
+# TypeScript
+*.tsbuildinfo
+.tspkg
+
+# Environment
+.env.local
+.env.development
+.env.production
 
 # Database
 *.db
@@ -17,14 +24,13 @@ devhub.db
 .vscode/
 .idea/
 
+# Build artifacts
+.next/
+out/
+npm-package-lock.json
+yarn.lock
+
 # Environment
 .env.local
 .env.development
 .env.production
-
-# Output
-.next/
-.pyc
-.cache
-ENVEOF
-echo ".gitignore created"
