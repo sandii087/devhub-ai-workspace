@@ -1,0 +1,37 @@
+{
+  "name": "devhub-frontend",
+  "version": "2.0.0",
+  "description": "Frontend for DevHub AI - developer collaboration platform",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "next lint",
+    "test": "vitest run",
+    "test:unit": "vitest run --component",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "next": "15.2.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "@hookform/resolvers": "^3.9.0",
+    "zod": "^3.23.8",
+    "swr": "^2.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "autoprefixer": "^10.4.21",
+    "eslint": "^8.57.0",
+    "eslint-config-next": "15.2.0",
+    "postcss": "^8.5.1",
+    "tailwindcss": "^3.4.17",
+    "vitest": "^2.0.5",
+    "jsdom": "^25.0.1",
+    "@testing-library/react": "^16.0.0",
+    "@testing-library/jest": "^6.0.0"
+  }
+}

@@ -1,0 +1,30 @@
+# Dependencies
+.env*
+*.pem
+*.key
+*.cert
+
+# PyCache
+__pycache__/
+*.pyc
+*.pyo
+
+# Database
+*.db
+devhub.db
+
+# IDE
+.vscode/
+.idea/
+
+# Environment
+.env.local
+.env.development
+.env.production
+
+# Output
+.next/
+.pyc
+.cache
+ENVEOF
+echo ".gitignore created"
