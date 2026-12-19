@@ -1,110 +1,89 @@
-import type { ReactNode } from "react"
-import { useState, useEffect } from "react"
+import { useRef, useState } from "react"
+import { AppShell, Card } from "../components/layout/AppShell"
+import { api } from "../lib/api"
+
+type Msg = { role: "user" | "assistant"; content: string }
+
+const SAMPLE = `def divide(a, b):
+    return a / b
+`
 
 export default function AIChatPage() {
-  const [messages, setMessages] = useState([])
-  const [input, setInput] = useState("")
-  const [loading, setLoading] = useState(false)
+  const [messages, setMessages] = useState<Msg[]>([
+    { role: "assistant", content: "Paste code and I'll review it with the DevHub code-review agent (live backend on Render)." },
+  ])
+  const [input, setInput] = useState(SAMPLE)
+  const [busy, setBusy] = useState(false)
+  const scroller = useRef<HTMLDivElement>(null)
 
-  useEffect(() => {
-    // Poll for new messages or initialize AI session
-    const interval = setInterval(() => {
-      fetch("/api/healthcheck", {
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem("devhub_token")}`,
-        },
-      })
-    }, 3000)
-    return () => clearInterval(interval)
-  }, [])
-
-  const sendMessage = async () => {
-    if (!input.trim()) return
-    setLoading(true)
-    const msg = { role: "user", content: input }
-    setMessages((prev) => [...prev, msg])
+  const send = async () => {
+    if (!input.trim() || busy) return
+    const code = input
+    setMessages((m) => [...m, { role: "user", content: code }])
     setInput("")
-    
+    setBusy(true)
     try {
-      const res = await fetch("/api/agents/code-review", {
+      const res = await api<any>("/api/agents/code-review/", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${localStorage.getItem("devhub_token")}`,
-        },
-        body: JSON.stringify({ code: input }),
+        body: JSON.stringify({ code, language: "python" }),
       })
-      const result = await res.json()
-      if (res.ok && result.output) {
-        setMessages((prev) => [
-          ...prev,
-          { role: "assistant", content: JSON.stringify(result.output) },
-        ])
-      } else {
-        setMessages((prev) => [
-          ...prev,
-          { role: "assistant", content: "Error: " + (result.detail || "Unknown error") },
-        ])
-      }
-    } catch (e) {
-      setMessages((prev) => [
-        ...prev,
-        { role: "assistant", content: "Connection error" },
-      ])
+      const text =
+        typeof res === "string"
+          ? res
+          : res.output
+          ? typeof res.output === "string"
+            ? res.output
+            : JSON.stringify(res.output, null, 2)
+          : res.message
+          ? `${res.message} (the backend endpoint is not yet wired to the agent)`
+          : JSON.stringify(res, null, 2)
+      setMessages((m) => [...m, { role: "assistant", content: text }])
+    } catch (err: any) {
+      setMessages((m) => [...m, { role: "assistant", content: `Backend error: ${err?.message || err}` }])
     } finally {
-      setLoading(false)
+      setBusy(false)
+      requestAnimationFrame(() => scroller.current?.scrollTo({ top: 999999, behavior: "smooth" }))
     }
   }
 
   return (
-    <main className="min-h-screen bg-background p-8">
-      <header className="mb-6">
-        <h1 className="text-3xl font-bold mb-2">
-          AI Assistant
-        </h1>
-        <p className="text-muted-foreground">
-          Get code explanations, bug reports, and task suggestions.
-        </p>
-      </header>
-
-      <div className="h-96 border rounded-xl bg-card p-6 overflow-y-auto mb-6"
-        style={{ backgroundColor: "var(--background)" }}
-      >
-        {messages.map((msg, i) => (
-          <div
-            key={i}
-            className="mb-4 flex space-x-3"
-            style={{ alignSelf: msg.role === "user" ? "flex-end" : "flex-start" }}
-          >
-            <div
-              className={`px-4 py-2 rounded-lg max-w-[80%] ${
-                msg.role === "user"
-                  ? "bg-primary/20 text-primary"
-                  : "bg-secondary/20 text-secondary"
-              }`}
-            >
-              <p className="whitespace-pre-wrap">{msg.content}</p>
+    <AppShell title="AI Assistant" subtitle="Code review via the live DevHub agent API on Render.">
+      <Card className="flex flex-col h-[70vh]">
+        <div ref={scroller} className="flex-1 overflow-y-auto space-y-4 pr-2">
+          {messages.map((m, i) => (
+            <div key={i} className={"flex " + (m.role === "user" ? "justify-end" : "justify-start")}>
+              <div
+                className={
+                  "max-w-[85%] rounded-lg px-4 py-2 text-sm whitespace-pre-wrap break-words " +
+                  (m.role === "user" ? "bg-primary/25 text-foreground" : "bg-muted text-foreground")
+                }
+              >
+                {m.content}
+              </div>
             </div>
-          </div>
-        ))}
-      </div>
-
-      <div className="pt-4 border-t flex">
-        <input
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder="Type a message or paste code..."
-          className="flex-1 border rounded-l-xl py-2 px-3 focus:outline-none focus:ring-2 focus:ring-accent"
-          maxLength={500}
-        />
-        <button
-          onClick={sendMessage}
-          disabled={loading}
-          className="bg-accent text-white px-4 py-2 rounded-r-xl font-medium hover:bg-accent/90 transition-colors"
-        >
-          {loading ? "Sending..." : "Send"}
-        </button>
-      </div>
-    </main>
+          ))}
+          {busy && <div className="text-xs text-muted-foreground animate-pulse">Agent is reviewing…</div>}
+        </div>
+        <div className="border-t border-border pt-3 mt-3 flex gap-2">
+          <textarea
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) send()
+            }}
+            rows={3}
+            placeholder="Paste code… (Cmd/Ctrl+Enter to send)"
+            className="flex-1 bg-background border border-input rounded-md px-3 py-2 text-sm font-mono resize-none focus:outline-none focus:ring-2 focus:ring-ring"
+          />
+          <button
+            onClick={send}
+            disabled={busy}
+            className="px-4 rounded-md bg-primary text-primary-foreground text-sm font-medium hover:opacity-90 disabled:opacity-50 self-stretch"
+          >
+            {busy ? "…" : "Send"}
+          </button>
+        </div>
+      </Card>
+    </AppShell>
   )
 }

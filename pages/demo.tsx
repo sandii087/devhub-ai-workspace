@@ -1,199 +1,119 @@
-import type { ReactNode } from "react"
-import { useState, useEffect } from "react"
+import { useState } from "react"
+import { AppShell, Card } from "../components/layout/AppShell"
+
+/**
+ * Recruiter demo: fully isolated synthetic data.
+ * No backend calls, no credentials, no user data.
+ */
+
+const SYNTHETIC_FINDINGS = [
+  { severity: "high", file: "api/queries.py", message: "SQL built by string concatenation allows injection." },
+  { severity: "medium", file: "auth/session.py", message: "Session token never expires; add TTL." },
+  { severity: "low", file: "utils/format.py", message: "Unused import 'os'." },
+]
+
+const SYNTHETIC_TASKS = [
+  { id: 1, title: "Parameterize SQL queries", status: "todo" },
+  { id: 2, title: "Add session TTL", status: "in_progress" },
+  { id: 3, title: "Remove unused imports", status: "done" },
+]
 
 export default function DemoPage() {
-  const [userRole, setUserRole] = useState("guest")
-  const [workspaces, setWorkspaces] = useState([])
-  const [loading, setLoading] = useState(true)
-
-  useEffect(() => {
-    // Check auth status
-    const token = localStorage.getItem("devhub_token")
-    if (token) {
-      fetch("/api/auth/me", {
-        headers: { Authorization: `Bearer ${token}` },
-      })
-        .then((r) => r.json())
-        .then((data) => {
-          setUserRole(data.role || "guest")
-          fetch("/api/workspaces", {
-            headers: { Authorization: `Bearer ${token}` },
-          })
-            .then((r) => r.json())
-            .then(setWorkspaces)
-          setLoading(false)
-        })
-    } else {
-      setLoading(false)
-    }
-  }, [])
-
-  const guestPerms = [
-    "view_demos only - cannot modify projects or tasks",
-    "Isolated synthetic workspaces",
-    "No real code at risk",
-  ]
-
-  const developerPerms = [
-    "manage projects and tasks",
-    "import GitHub repositories",
-    "full collaboration features",
-  ]
-
-  const reviewerPerms = [
-    "view projects",
-    "submit evaluations",
-    "code quality assessment",
-  ]
+  const [ranReview, setRanReview] = useState(false)
+  const [ranEval, setRanEval] = useState(false)
 
   return (
-    <main className="min-h-screen bg-background p-8">
-      <header className="mb-6">
-        <h1 className="text-3xl font-bold mb-2">
-          Recruiter Demo
-        </h1>
-      </header>
-
-      <div className="mb-4">
-        <p className="text-sm text-muted-foreground">
-          Role: <strong>{userRole.toUpperCase()}</strong>
-        </p>
-      </div>
-
-      <div className="accordion mb-6">
-        <div>
-          <button
-            className="w-full justify-between py-2 text-left"
-          >
-            <span>Guest Permissions</span>
-            <svg
-              width="24"
-              height="24"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M5 12h14M12 5l7 7-7 7" />
-            </svg>
-          </button>
-          <div>
-            <ul className="pl-4 space-y-1">
-              {guestPerms.map((p) => (
-                <li key={p} className="text-sm text-muted-foreground">
-                  <span dangerouslySetInnerHTML={{ __html: p }} />
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-        <div>
-          <button
-            className="w-full justify-between py-2 text-left"
-          >
-            <span>Developer Permissions</span>
-            <svg
-              width="24"
-              height="24"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M5 12h14M12 5l7 7-7 7" />
-            </svg>
-          </button>
-          <div>
-            <ul className="pl-4 space-y-1">
-              {developerPerms.map((p) => (
-                <li key={p} className="text-sm text-muted-foreground">
-                  <span dangerouslySetInnerHTML={{ __html: p }} />
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-        <div>
-          <button
-            className="w-full justify-between py-2 text-left"
-          >
-            <span>Reviewer Permissions</span>
-            <svg
-              width="24"
-              height="24"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M5 12h14M12 5l7 7-7 7" />
-            </svg>
-          </button>
-          <div>
-            <ul className="pl-4 space-y-1">
-              {reviewerPerms.map((p) => (
-                <li key={p} className="text-sm text-muted-foreground">
-                  <span dangerouslySetInnerHTML={{ __html: p }} />
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="bg-card border rounded-xl p-6">
-          <h3 className="font-semibold mb-3">Synthetic Workspace Demo</h3>
-          <p className="text-muted-foreground mb-4">
-            Isolated workspaces with synthetic data. No real code executes. All
-            AI responses are heuristic/evaluated.
-          </p>
-          <ul className="text-sm text-muted-foreground">
-            <li>✓ Safe environment for recruiter evaluation</li>
-            <li>✓ Restricted modifications</li>
-            <li>✓ Clear feature labeling</li>
-            <li>✓ No credential exposure</li>
-          </ul>
-        </div>
-        <div className="bg-card border rounded-xl p-6">
-          <h3 className="font-semibold mb-3">Feature Status</h3>
-          <ul className="text-sm text-muted-foreground">
-            <li>Code Review Agent: ✓ Working</li>
-            <li>Debugging Agent: ✓ Working</li>
-            <li>Testing QA: ✓ Working</li>
-            <li>Documentation: ✓ Working</li>
-            <li>Project Planning: ✓ Working</li>
-            <li>AI Evaluation: ✓ Working</li>
-            <li>GitHub Integration: ← Requires OAuth</li>
-            <li>Live AI Models: ← Requires API key</li>
-          </ul>
-        </div>
-      </div>
-
-      {loading || !workspaces.length ? (
-        <p className="mt-8 text-center text-muted-foreground">
-          Loading demo environment...
-        </p>
-      ) : (
-        <div>
+    <AppShell
+      title="Recruiter Demo"
+      subtitle="Interactive walkthrough with isolated synthetic data. Nothing here touches real users, code or credentials."
+    >
+      <div className="grid lg:grid-cols-2 gap-6">
+        <Card>
+          <h2 className="font-semibold mb-1">1 · AI Code Review</h2>
           <p className="text-sm text-muted-foreground mb-4">
-            Your workspaces:
+            A sample diff is reviewed by the code-review agent. Findings shown are pre-computed synthetic output.
           </p>
-          <ul className="text-disc space-y-1">
-            {workspaces.map((ws) => (
-              <li key={ws.id} className="text-sm">
-                {ws.name}
-              </li>
+          <pre className="bg-background border border-border rounded-lg p-3 text-xs overflow-x-auto mb-4">{`- cursor.execute("SELECT * FROM users WHERE id = " + user_id)
++ cursor.execute("SELECT * FROM users WHERE id = %s", (user_id,))`}</pre>
+          <button
+            onClick={() => setRanReview(true)}
+            className="px-4 py-2 rounded-md bg-primary text-primary-foreground text-sm font-medium hover:opacity-90"
+          >
+            {ranReview ? "Re-run review" : "Run review"}
+          </button>
+          {ranReview && (
+            <ul className="mt-4 space-y-2">
+              {SYNTHETIC_FINDINGS.map((f) => (
+                <li key={f.message} className="text-sm bg-background border border-border rounded-lg p-3">
+                  <span
+                    className={
+                      "text-[10px] uppercase px-2 py-0.5 rounded-full border mr-2 " +
+                      (f.severity === "high"
+                        ? "text-red-400 border-red-400/40"
+                        : f.severity === "medium"
+                        ? "text-yellow-400 border-yellow-400/40"
+                        : "text-muted-foreground border-border")
+                    }
+                  >
+                    {f.severity}
+                  </span>
+                  <code className="text-xs text-accent">{f.file}</code>
+                  <div className="mt-1 text-muted-foreground">{f.message}</div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+
+        <Card>
+          <h2 className="font-semibold mb-1">2 · Evaluation Lab</h2>
+          <p className="text-sm text-muted-foreground mb-4">
+            Score the review above with the evaluation agent. Verdict is synthetic.
+          </p>
+          <button
+            onClick={() => setRanEval(true)}
+            className="px-4 py-2 rounded-md bg-primary text-primary-foreground text-sm font-medium hover:opacity-90"
+          >
+            Evaluate output
+          </button>
+          {ranEval && (
+            <div className="mt-4 bg-background border border-border rounded-lg p-4 text-sm">
+              <div className="flex items-center justify-between mb-2">
+                <span className="font-medium">Verdict</span>
+                <span className="text-emerald-400 border border-emerald-400/40 rounded-full px-2 py-0.5 text-xs">pass</span>
+              </div>
+              <p className="text-muted-foreground">
+                Findings are specific, actionable and correctly prioritized. Score: 0.86.
+              </p>
+            </div>
+          )}
+        </Card>
+
+        <Card className="lg:col-span-2">
+          <h2 className="font-semibold mb-1">3 · Kanban from findings</h2>
+          <p className="text-sm text-muted-foreground mb-4">
+            Findings become tasks. Read-only walkthrough of the board interaction.
+          </p>
+          <div className="grid sm:grid-cols-3 gap-3">
+            {(["todo", "in_progress", "done"] as const).map((status) => (
+              <div key={status} className="bg-background border border-border rounded-lg p-3">
+                <div className="text-xs uppercase tracking-wide text-muted-foreground mb-2">{status.replace("_", " ")}</div>
+                <div className="space-y-2">
+                  {SYNTHETIC_TASKS.filter((t) => t.status === status).map((t) => (
+                    <div key={t.id} className="text-sm bg-card border border-border rounded-md p-2">
+                      {t.title}
+                    </div>
+                  ))}
+                </div>
+              </div>
             ))}
-          </ul>
-        </div>
-      )}
-    </main>
+          </div>
+        </Card>
+      </div>
+
+      <p className="text-xs text-muted-foreground mt-6">
+        Demo data is synthetic and isolated in this page. Sign in on the live app to use the real backend.
+      </p>
+    </AppShell>
   )
 }

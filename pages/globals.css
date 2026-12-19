@@ -2,22 +2,70 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Custom variables for the DevHub AI dark theme */
+/* DevHub AI dark theme tokens (full color values, consumed via var() in tailwind.config.ts) */
 :root {
-  --background: oklch(0.1 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.15 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.1 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.55 0.2 155);
-  --primary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.5 0 0);
-  --muted-foreground: oklch(0.6 0 0);
-  --accent: oklch(0.6 0.15 165);
-  --sidebar-background: oklch(0.1 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.55 0.2 155);
-  --border: oklch(0.35 0 0);
-  --input: oklch(0.3 0 0);
+  --background: #030303;
+  --foreground: #fafafa;
+  --card: #0b0b0b;
+  --card-foreground: #fafafa;
+  --card-border: #262626;
+  --popover: #0b0b0b;
+  --popover-foreground: #fafafa;
+  --primary: #008a48;
+  --primary-foreground: #fafafa;
+  --secondary: #1a1a1a;
+  --secondary-foreground: #e5e5e5;
+  --muted: #171717;
+  --muted-foreground: #a3a3a3;
+  --accent: #00986c;
+  --accent-foreground: #fafafa;
+  --destructive: #dc2626;
+  --destructive-foreground: #fafafa;
+  --border: #2e2e2e;
+  --input: #2e2e2e;
+  --ring: #00986c;
+  --sidebar-background: #080808;
+  --sidebar-foreground: #fafafa;
+  --sidebar-accent: #171717;
+}
+
+* {
+  border-color: var(--border);
+}
+
+html {
+  color-scheme: dark;
+}
+
+body {
+  background-color: var(--background);
+  color: var(--foreground);
+  font-family: Inter, system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background-color: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+/* Scrollbars */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: var(--background);
+}
+::-webkit-scrollbar-thumb {
+  background: #333;
+  border-radius: 6px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #444;
+}
+
+/* Focus ring */
+:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }

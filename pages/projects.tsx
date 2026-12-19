@@ -1,92 +1,93 @@
-import type { ReactNode } from "react"
-import { useState, useEffect } from "react"
-import { useForm } from "react-hook-form"
-import { useRouter } from "next/router"
-import { z } from "zod"
+import { useEffect, useState } from "react"
+import { AppShell, Card } from "../components/layout/AppShell"
 
-const projectSchema = z.object({
-  title: z.string().min(1),
-  description: z.string().optional(),
-})
+type Project = { id: number; name: string; description: string; workspace: string; status: "active" | "planning" | "archived" }
+
+const SEED: Project[] = [
+  { id: 1, name: "DevHub AI Platform", description: "Developer collaboration platform with AI agents.", workspace: "Demo Workspace", status: "active" },
+  { id: 2, name: "Agent Evaluation Suite", description: "Harness for scoring AI agent outputs.", workspace: "Demo Workspace", status: "planning" },
+  { id: 3, name: "Knowledge Base RAG", description: "Retrieval-augmented answers over docs.", workspace: "Research", status: "active" },
+]
+
+const LS_KEY = "devhub_projects"
 
 export default function ProjectsPage() {
-  const router = useRouter()
-  const { register, handleSubmit, reset } = useForm()
-  const [projects, setProjects] = useState<any[]>([])
-  const [workspaces, setWorkspaces] = useState<any[]>([])
-  const [loading, setLoading] = useState(true)
-  const [workspaceId, setWorkspaceId] = useState<string | null>(null)
+  const [projects, setProjects] = useState<Project[]>([])
+  const [name, setName] = useState("")
+  const [filter, setFilter] = useState<"all" | Project["status"]>("all")
 
   useEffect(() => {
-    // Get workspace from URL or default
-    const urlParams = new URLSearchParams(
-      router.query as Record<string, string>
-    )
-    const wsId = urlParams.get("workspace")
-    if (wsId) {
-      fetch("/api/workspaces", {
-        method: "GET",
-      })
-        .then((res) => res.json())
-        .then((data) => {
-          setWorkspaces(data)
-          setLoading(false)
-        })
-        .catch(() => setLoading(false))
-    } else {
-      setLoading(false)
-    }
-  }, [router.query])
-
-  const onSubmit = async (data: any) => {
-    setLoading(true)
     try {
-      const res = await fetch("/api/workspaces", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data),
-      })
-      const result = await res.json()
-      setProjects((prev) => [...prev, result])
-      reset()
-      setLoading(false)
-    } catch (e) {
-      alert("Error creating workspace")
-      setLoading(false)
+      const raw = window.localStorage.getItem(LS_KEY)
+      setProjects(raw ? JSON.parse(raw) : SEED)
+    } catch {
+      setProjects(SEED)
     }
+  }, [])
+
+  const persist = (next: Project[]) => {
+    setProjects(next)
+    window.localStorage.setItem(LS_KEY, JSON.stringify(next))
   }
 
+  const add = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!name.trim()) return
+    persist([
+      { id: Date.now(), name: name.trim(), description: "", workspace: "Demo Workspace", status: "planning" },
+      ...projects,
+    ])
+    setName("")
+  }
+
+  const shown = filter === "all" ? projects : projects.filter((p) => p.status === filter)
+
   return (
-    <div className="p-6">
-      <h2 className="text-xl font-bold mb-6">Workspaces</h2>
-      {loading ? (
-        <p>Loading workspaces...</p>
-      ) : (
-        <div>
-          {workspaces.map((ws) => (
-            <div key={ws.id} className="p-3 border rounded mb-2">
-              <h3>{ws.name}</h3>
-            </div>
-          ))}
-          <form
-            onSubmit={handleSubmit(onSubmit)}
-            className="mt-6"
+    <AppShell title="Projects" subtitle="Projects across workspaces (demo data cached in your browser).">
+      <Card className="mb-6">
+        <form onSubmit={add} className="flex flex-col sm:flex-row gap-3">
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="New project name"
+            className="flex-1 bg-background border border-input rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+          />
+          <button className="px-4 py-2 rounded-md bg-primary text-primary-foreground text-sm font-medium hover:opacity-90">
+            Add project
+          </button>
+        </form>
+      </Card>
+
+      <div className="flex gap-2 mb-4">
+        {(["all", "active", "planning", "archived"] as const).map((f) => (
+          <button
+            key={f}
+            onClick={() => setFilter(f)}
+            className={
+              "px-3 py-1.5 rounded-full text-xs font-medium border " +
+              (filter === f ? "bg-primary text-primary-foreground border-primary" : "border-border text-muted-foreground hover:text-foreground")
+            }
           >
-            <div>
-              <label>Title</label>
-              <input
-                {...register("title")}
-                type="text"
-                className="w-full border rounded px-3 py-2 mb-3"
-                defaultValue=""
-              />
+            {f}
+          </button>
+        ))}
+      </div>
+
+      <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-4">
+        {shown.map((p) => (
+          <Card key={p.id} className="hover:border-accent transition-colors">
+            <div className="flex items-start justify-between gap-2 mb-2">
+              <h3 className="font-semibold">{p.name}</h3>
+              <span className="text-[10px] uppercase tracking-wide px-2 py-0.5 rounded-full border border-border text-muted-foreground shrink-0">
+                {p.status}
+              </span>
             </div>
-            <button type="submit" className="bg-accent text-white px-4 py-2 rounded">
-              Create Workspace
-            </button>
-          </form>
-        </div>
-      )}
-    </div>
+            <p className="text-sm text-muted-foreground mb-3 min-h-[2.5rem]">{p.description || "No description"}</p>
+            <div className="text-xs text-muted-foreground">Workspace: {p.workspace}</div>
+          </Card>
+        ))}
+        {shown.length === 0 && <p className="text-sm text-muted-foreground">No projects match this filter.</p>}
+      </div>
+    </AppShell>
   )
 }

@@ -1,17 +1,23 @@
-import type { NextApiRequest, NextApiResponse } from "next"
+export default function handler(req, res) {
+  res.setHeader("Access-Control-Allow-Origin", "*")
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization")
 
-export async function GET(req: NextApiRequest, res: NextApiResponse) {
-  try {
-    res.status(200).json({ status: "ok", timestamp: new Date().toISOString() })
-  } catch (error) {
-    res.status(500).json({ status: "error", message: error.message })
-  }
+  const timestamp = new Date().toISOString()
+  res.status(200).json({ status: "ok", timestamp })
 }
 
-export async function POST(req: NextApiRequest, res: NextApiResponse) {
-  try {
-    res.status(200).json({ status: "ok" })
-  } catch (error) {
-    res.status(500).json({ status: "error", message: error.message })
-  }
+export function GET(req, res) {
+  res.setHeader("Access-Control-Allow-Origin", "*")
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization")
+  const timestamp = new Date().toISOString()
+  res.status(200).json({ status: "ok", timestamp })
+}
+
+export function POST(req, res) {
+  res.setHeader("Access-Control-Allow-Origin", "*")
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization")
+  res.status(200).json({ status: "ok" })
 }
