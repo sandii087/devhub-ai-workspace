@@ -8,20 +8,23 @@ staging or production.
 
 | Resource | State |
 |---|---|
-| Neon Ohio project | Existing free project, `us-east-2`; production target `neondb` remains clean/empty at `0001_current_app` |
-| Staging database | `devhub_staging` created and migrated to `0001_current_app` (seven app tables + `alembic_version`); synthetic E2E rows persisted |
-| Staging runtime role | `devhub_app_staging` provisioned with least-privilege grants; owner is `neondb_owner`; no privileges on production target `neondb` |
+| Neon Ohio project | Existing free project, `us-east-2`; production target `neondb` remains clean/empty at `0001_current_app` (zero rows, no `devhub_app` role) |
+| Staging database | `devhub_staging` migrated to `0002_security_hardening` (seven app tables with forced RLS + `alembic_version`); synthetic E2E rows persisted |
+| Staging runtime role | `devhub_app_staging`: `LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`; users `SELECT`/`INSERT`/`DELETE` + column-level `UPDATE (password_hash)`; DML on other six tables; sequence `USAGE`/`SELECT`; `EXECUTE` on RLS helpers; no `alembic_version`, DDL, `TRUNCATE`, `setval` or `PUBLIC` helper execution |
 | Local staging env | `.env.staging` mode `0600`, gitignored, untracked; runtime URL only (no owner credential), generated `SECRET_KEY`, `PBKDF2_SALT=devhub-salt`, `sslmode=require&channel_binding=require` |
-| Render staging backend | **Live** at `https://devhub-ai-staging.onrender.com` — service `devhub-ai-staging` (`srv-dcm2ip61egvs73dmik80`), free plan, Ohio, Python 3.12.8, branch `feat/devhub-postgresql-migration`, commit `62cb0c09`, deploy `dep-dcm2ipm1egvs73dmilu0`, `autoDeploy: no`, no disk |
-| Render staging config | Verified env keys: `ENVIRONMENT=staging`, restricted `DATABASE_URL` (`devhub_app_staging`/`devhub_staging`, TLS/channel binding, no owner creds), 64-char `SECRET_KEY`, `PBKDF2_SALT=devhub-salt`, `DB_SSL_MODE=require`, `PYTHON_VERSION=3.12.8`, `CORS_ORIGINS=https://devhub-ai-staging.vercel.app,http://localhost:3000,http://127.0.0.1:3000` |
-| Vercel staging frontend | **Ready** at `https://devhub-ai-staging.vercel.app` — separate project `devhub-ai-staging` (`prj_ARwqyYia0wXQUkPQJ7MfTTuSFvdy`), deployment `dpl_6Pe3ZFQECmraTt8GDLcEKywHmDt1`, Next.js, `npm ci`, `npm run build`, `NEXT_PUBLIC_API_URL=https://devhub-ai-staging.onrender.com` set only on staging Production; not Git-connected |
+| Render staging backend | **Live** at `https://devhub-ai-staging.onrender.com` — service `devhub-ai-staging` (`srv-dcm2ip61egvs73dmik80`), free plan, Ohio, Python 3.12.8, branch `feat/devhub-postgresql-migration`, commit `6535e116`, deploy `dep-dcm3gnflk1mc73dthmig`, `autoDeploy: no`, no disk |
+| Render staging config | Verified env keys: `ENVIRONMENT=staging`, restricted `DATABASE_URL` (`devhub_app_staging`/`devhub_staging`, TLS/channel binding, no owner creds), 64-char `SECRET_KEY`, `PBKDF2_SALT=devhub-salt`, `DB_SSL_MODE=require`, `PYTHON_VERSION=3.12.8`, `RATE_LIMIT_WINDOW_SECONDS=60`, `CORS_ORIGINS=https://devhub-ai-staging.vercel.app,http://localhost:3000,http://127.0.0.1:3000` |
+| Vercel staging frontend | **Ready** at `https://devhub-ai-staging.vercel.app` (deployment `https://devhub-ai-staging-pv1gezzlg-keeponn87-7349.vercel.app`) — separate project `devhub-ai-staging` (`prj_ARwqyYia0wXQUkPQJ7MfTTuSFvdy`), Next.js, `npm ci`, `npm run build`, `NEXT_PUBLIC_API_URL=https://devhub-ai-staging.onrender.com` set only on staging Production; not Git-connected |
 
-Hosted synthetic E2E passed all 12 base steps against the staging backend and
-the extended checks passed for auth negatives, authorization, multi-user
-isolation, AI features, CORS rejection, persistence, and frontend API
-configuration; see [READINESS_REPORT.md](READINESS_REPORT.md). No paid
-resources were purchased. Existing production Render services and the existing
-production Vercel project were not modified.
+The hardened staging backend and frontend were redeployed from commit
+`6535e116`. Hosted synthetic E2E passed all **19** named steps against staging
+(including auth-required AI endpoints, 7 request-validation rejections,
+multi-user isolation and login rate limiting); see
+[READINESS_REPORT.md](READINESS_REPORT.md). No paid resources were purchased.
+Existing production Render services and the existing production Vercel project
+were not configured or deployed to (the production Vercel project's Git
+integration may create non-production `preview` deployments from branch
+pushes; its Production alias/environment were not changed).
 
 ## Render staging backend
 
@@ -31,8 +34,9 @@ The service was created from the root [`render.yaml`](../render.yaml) settings
 target). It is configured with:
 
 - `ENVIRONMENT=staging` (staging fails closed like production: it requires a
-  PostgreSQL `DATABASE_URL` and a non-default `SECRET_KEY`, and defaults remote
-  TLS to `sslmode=require`).
+  PostgreSQL `DATABASE_URL`, a strong non-default `SECRET_KEY` (>= 32 bytes,
+  >= 8 distinct characters), explicit HTTPS `CORS_ORIGINS`, and defaults
+  remote TLS to `sslmode=require`).
 - `autoDeploy: false` so pushes do not deploy automatically.
 - `plan: free`; Render free web services can spin down when idle.
 - `healthCheckPath: /health/ready`.
@@ -50,7 +54,8 @@ Required staging values:
 | `SECRET_KEY` | Generated by Render (or a separate random staging secret). |
 | `PBKDF2_SALT` | `devhub-salt` (preserved default; clean start has no legacy hashes to import). Keep it stable. |
 | `DB_SSL_MODE` | `require` |
-| `CORS_ORIGINS` | Exact staging frontend origin(s); currently `https://devhub-ai-staging.vercel.app,http://localhost:3000,http://127.0.0.1:3000` (comma-separated; do not reuse production-only origins). |
+| `CORS_ORIGINS` | Exact staging frontend origin(s); currently `https://devhub-ai-staging.vercel.app,http://localhost:3000,http://127.0.0.1:3000` (comma-separated; no wildcards; do not reuse production-only origins). |
+| Rate limits | Defaults: login/register 10/min, code review/evaluation 20/min, window 60s; in-process per instance. |
 
 ### Migrations and the runtime role
 
@@ -63,6 +68,7 @@ CI job against the staging database before deploying the service:
 export STAGING_MIGRATION_DATABASE_URL='postgresql://neondb_owner:<redacted>@<neon-ohio-host>/devhub_staging?sslmode=require&channel_binding=require'
 
 alembic -x dburl="$STAGING_MIGRATION_DATABASE_URL" upgrade head
+alembic -x dburl="$STAGING_MIGRATION_DATABASE_URL" current  # expect 0002_security_hardening
 psql "$STAGING_MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 \
   -v app_role=devhub_app_staging \
   -f scripts/postgres_least_privilege.sql
@@ -73,22 +79,33 @@ alembic -x dburl="$STAGING_MIGRATION_DATABASE_URL" check
 psql "$STAGING_MIGRATION_DATABASE_URL"
 ```
 
-The script refuses the legacy 22-table schema, creates a least-privilege role
-if missing, verifies an existing role does not have privileged attributes, and
-applies DML-only grants. It does not store a password. Set the role password
-interactively via `\password` or the Neon console, update the staging
-`DATABASE_URL` secret, and never reuse owner credentials for the service.
+Migration `0002_security_hardening` adds nullable indexed `owner_id` columns to
+`agent_runs`, `evaluations` and `github_repos`, creates the RLS helper
+functions (with `PUBLIC` `EXECUTE` revoked), and enables/forces RLS on all seven
+application tables. The least-privilege script refuses the legacy 22-table
+schema, requires `0002` helper functions and forced RLS, creates a
+least-privilege role if missing, verifies an existing role has no privileged
+attributes, and applies the hardened grants. It does not store a password. Set
+the role password interactively via `\password` or the Neon console, update the
+staging `DATABASE_URL` secret, and never reuse owner credentials for the
+service.
 
 The runtime service can only use `devhub_app_staging`; it cannot run
-migrations, read `alembic_version`, truncate tables, or call `setval`. No
-`preDeployCommand` is configured for that reason. `/health/ready` returns 503
-if the runtime database is unavailable.
+migrations, read `alembic_version`, truncate tables, update `users.role`, call
+`setval`, or bypass forced RLS. No `preDeployCommand` is configured for that
+reason. `/health/ready` returns 503 (sanitized) if the runtime database is
+unavailable.
+
+Pre-`0002` synthetic staging `evaluations` rows have `owner_id IS NULL` and
+are deliberately invisible to the runtime role under RLS (five such rows after
+the hardening redeploy); no production data is involved and they were not
+backfilled. New synthetic E2E rows carry the authenticated owner's id.
 
 ### Staging validation (synthetic only)
 
 Start a local staging-mode API server with `.env.staging` loaded (for example
-via your shell environment loader or secret manager; never `cat`, echo, or run
-with `set -x`). Then run the guarded synthetic verifier:
+via a loader that does not echo values; never `cat`, echo, or run with
+`set -x`). Then run the guarded synthetic verifier:
 
 ```bash
 python3 scripts/verify_staging_e2e.py \
@@ -96,7 +113,7 @@ python3 scripts/verify_staging_e2e.py \
   --origin https://<staging-project>.vercel.app
 ```
 
-Against the hosted staging deployment (already validated):
+Against the hosted staging deployment (validated after the hardening deploy):
 
 ```bash
 curl -fsS https://devhub-ai-staging.onrender.com/health
@@ -111,15 +128,19 @@ python3 scripts/verify_staging_e2e.py \
 ```
 
 The verifier covers root/health/readiness, CORS preflight, anonymous `/me`,
-synthetic registration/login/authenticated `/me`, workspace create/list, code
-review, and evaluation persistence. It prints no tokens or passwords and
+invalid bearer token `401`, unauthenticated code-review/evaluation `401`,
+synthetic registration/login/authenticated `/me`, duplicate registration `409`,
+wrong-password `401`, request validation `422` cases (unknown fields, blank
+input, unsupported agent/language), workspace create/list with owner
+enforcement, code review, evaluation ownership/listing, a second synthetic
+user's isolation from the first user's private workspace/evaluations, and login
+rate limiting (`429` after the configured limit; rejected probes do not consume
+capacity). It prints no tokens or passwords (only synthetic usernames/ids) and
 refuses the known production host unless `--allow-production` is explicitly
-passed with separate approval. Each run creates one synthetic user, workspace,
-and evaluation in staging only. Hosted extended verification (not part of that
-script) also checked `401` unauthenticated/invalid/tampered tokens, duplicate
-registration `409`, wrong password `401`, owner spoofing prevention, cross-user
-private workspace isolation with intended public visibility, fresh-login
-persistence, and frontend assets containing the staging backend host.
+passed with separate approval. Each run creates two synthetic users, a private
+workspace, and an evaluation in staging only. Hosted verification also
+confirmed corrected frontend pages/JS contain the staging backend host and no
+Gemini/25+ model claims.
 
 Never import production user data, copy real password hashes into staging, or
 reset passwords as a test.
@@ -129,9 +150,9 @@ reset passwords as a test.
 The separate Vercel project `devhub-ai-staging` hosts
 `https://devhub-ai-staging.vercel.app` from the same repository. The existing
 production Vercel project `devhub-ai-workspace` (production branch `main`) was
-not modified. The staging project is CLI-deployed from the approved local
-revision and is not Git-connected; future frontend deploys must run explicitly
-against `devhub-ai-staging` (for example
+not configured or deployed to. The staging project is CLI-deployed from the
+approved local revision and is not Git-connected; future frontend deploys must
+run explicitly against `devhub-ai-staging` (for example
 `vercel deploy --prod --project devhub-ai-staging --yes` after setting the
 staging `NEXT_PUBLIC_API_URL`), never with an implicit default project.
 
@@ -171,11 +192,13 @@ npm run build
 
 - Open the staging Vercel URL; confirm the dashboard shows the staging backend
   host and backend status `Live` (hosted checks confirmed `200` on `/` and
-  `/api/healthcheck` plus the staging backend URL in built assets; complete a
-  visual dashboard check during review).
+  `/api/healthcheck`, the staging backend URL in built assets, and no
+  misleading Gemini/25+/RAG claims).
 - Register and login with a new synthetic user; confirm authenticated `/me`.
 - Create and list a workspace as that user.
-- Run code review and evaluation from the UI; confirm persistence in staging.
+- Sign in before running code review/evaluation (anonymous API calls now return
+  `401`); confirm persistence in staging and that copy describes deterministic,
+  rule-based behavior rather than an LLM.
 - Confirm `/api/healthcheck` responds `200` and browser requests to the
   staging API succeed with the configured `CORS_ORIGINS`.
 - Do not use real credentials or production data.
