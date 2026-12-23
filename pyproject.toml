@@ -28,7 +28,8 @@ test = ["pytest>=8.4,<10", "pytest-cov>=6,<8", "ruff>=0.12,<1"]
 local-postgres = ["pgserver>=0.1.4,<0.2"]
 
 [tool.setuptools.packages.find]
-where = ["devhub"]
+where = ["."]
+include = ["devhub*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

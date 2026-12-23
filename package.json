@@ -7,9 +7,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint",
+    "lint": "eslint .",
     "test": "vitest run",
-    "test:unit": "vitest run --component",
+    "test:unit": "vitest run tests/frontend",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

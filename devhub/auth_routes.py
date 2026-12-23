@@ -1,64 +1,45 @@
-"""Authentication routes for DevHub AI FastAPI app."""
+"""Authentication routes for the DevHub AI FastAPI app."""
 
-from fastapi import FastAPI, HTTPException, Depends, Request, status, APIRouter
+from __future__ import annotations
+
+from typing import Any, Dict, Optional
+
+from fastapi import APIRouter, Depends, Form, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
-from fastapi.responses import JSONResponse
-from typing import Optional, Dict, Any
-import hashlib
-import os
-import httpx
-import secrets
 
-from database import authenticate_user
+from .auth import create_access_token, get_current_user
+from .database import authenticate_user, create_user
 
-# Use APIRouter instead of creating a whole FastAPI app
 router = APIRouter(prefix="/api/auth", tags=["auth"])
-
-# OAuth2 password bearer token
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=False)
 
-# In-memory user store (replace with database)
-users_db: Dict[str, Dict[str, Any]] = {}
-
-# ==========================================
-# Authentication Routes
-# ==========================================
 
 @router.post("/register")
 async def register(
-    form: OAuth2PasswordRequestForm = Depends()
+    form: OAuth2PasswordRequestForm = Depends(),
+    email: Optional[str] = Form(default=None),
 ) -> Dict[str, Any]:
-    """Register a new user."""
-    # Hash password
-    hashed = hashlib.pbkdf2_hmac(
-        "sha256",
-        form.password.encode("utf-8"),
-        os.getenv("PBKDF2_SALT", secrets.token_hex(16)).encode("utf-8"),
-        100000
-    ).hex()
-    
-    # Store user
-    users_db[form.username] = {
-        "hash": hashed,
-        "role": "viewer",  # Default role
-        "permissions": {},
-    }
-    
-    # Create access token
-    from auth import create_access_token
-    access_token = create_access_token(data={"sub": form.username})
-    
+    """Register a user and return a bearer token."""
+    username = form.username.strip()
+    if not username or not form.password:
+        raise HTTPException(status_code=422, detail="Username and password are required")
+    resolved_email = (email or f"{username}@devhub.local").strip().lower()
+    try:
+        user = create_user(resolved_email, username, form.password, "viewer")
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    access_token = create_access_token(data={"sub": user["username"]})
     return {
         "access_token": access_token,
         "token_type": "bearer",
-        "user": {"username": form.username, "role": "viewer"}
+        "user": {"username": user["username"], "role": user["role"]},
     }
 
+
 @router.post("/login")
-async def login(
-    form: OAuth2PasswordRequestForm = Depends()
-) -> Dict[str, Any]:
-    """Login and get JWT access token."""
+async def login(form: OAuth2PasswordRequestForm = Depends()) -> Dict[str, Any]:
+    """Authenticate and return a bearer token."""
     user = authenticate_user(form.username, form.password)
     if not user:
         raise HTTPException(
@@ -66,17 +47,18 @@ async def login(
             detail="Incorrect username or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    
+
     access_token = create_access_token(data={"sub": user["username"]})
     return {
         "access_token": access_token,
         "token_type": "bearer",
-        "user": {"username": user["username"], "role": user["role"]}
+        "user": {"username": user["username"], "role": user["role"]},
     }
 
+
 @router.get("/me")
-async def me(current_user: Optional[dict] = Depends(lambda: ...)) -> Dict[str, Any]:
-    """Get current user info."""
+async def me(current_user: Optional[dict] = Depends(get_current_user)) -> Dict[str, Any]:
+    """Return the current user, or the anonymous shape used by the old API."""
     if not current_user:
         return {"username": "anonymous", "role": "guest"}
     return {"username": current_user["username"], "role": current_user["role"]}

@@ -3,6 +3,15 @@ node_modules/
 pnpm-store/
 .yarn/installations/
 
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
 # Next.js
 /.next/
 /out/
@@ -12,9 +21,13 @@ pnpm-store/
 .tspkg
 
 # Environment
+.env
 .env.local
 .env.development
 .env.production
+
+# Local database archives (may contain password hashes)
+backups/
 
 # Database
 *.db
@@ -31,6 +44,10 @@ npm-package-lock.json
 yarn.lock
 
 # Environment
+.env
 .env.local
 .env.development
 .env.production
+
+# Local database archives (may contain password hashes)
+backups/

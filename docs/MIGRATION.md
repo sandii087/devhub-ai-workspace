@@ -1,0 +1,82 @@
+# SQLite to PostgreSQL data migration
+
+The importer is `scripts/migrate_sqlite_to_postgres.py`. It copies the seven
+current DevHub tables (`users`, `workspaces`, `projects`, `tasks`, `agent_runs`,
+`evaluations`, `github_repos`), preserves primary keys and foreign keys, and
+never writes to the SQLite source.
+
+## Safety properties
+
+- SQLite is opened read-only (`mode=ro` + `PRAGMA query_only`).
+- `PRAGMA integrity_check` and `PRAGMA foreign_key_check` must pass.
+- The target must already be migrated with `alembic upgrade head`.
+- The script refuses the legacy 22-table DevHub database.
+- Target writes happen in one transaction; a failure rolls everything back.
+- Insert mode uses `ON CONFLICT DO NOTHING`, so re-running never duplicates
+  rows. `--mode upsert` updates by primary key without downgrading a password
+  hash that was already upgraded to `scrypt-v1`.
+- Sequences are reset to `max(id)` after a successful import.
+- A JSON archive of every source row is written by default (mode `0600`); it
+  contains password hashes and must be handled as a secret.
+
+## Passwords
+
+Existing SQLite hashes are PBKDF2-HMAC-SHA256. They are copied verbatim and
+still verify after the move. On the next successful login the backend re-hashes
+the password with scrypt (`scrypt-v1$...`). No password reset is required.
+`PBKDF2_SALT` must remain at its old value until every user has logged in once.
+
+## Procedure
+
+```bash
+# 0. Stop writers or accept that a snapshot is a point-in-time copy.
+#    Prefer a consistent snapshot:
+sqlite3 "file:$PWD/devhub.db?mode=ro" ".backup '$PWD/devhub-snapshot.db'"
+sqlite3 devhub-snapshot.db "PRAGMA integrity_check;"
+shasum -a 256 devhub-snapshot.db
+
+# 1. Point at the NEW database only (never the legacy Singapore one).
+export DATABASE_URL='postgresql+psycopg://...'
+alembic upgrade head
+
+# 2. Dry run: performs the import and verification inside a transaction,
+#    then rolls back. No archive is written in dry-run mode.
+python scripts/migrate_sqlite_to_postgres.py \
+  --sqlite-path ./devhub-snapshot.db --dry-run --report /tmp/devhub-dry-run.json
+
+# 3. Real import (writes the JSON archive by default).
+python scripts/migrate_sqlite_to_postgres.py \
+  --sqlite-path ./devhub-snapshot.db \
+  --archive-dir ./backups --report ./backups/import-report.json
+
+# 4. Re-run to prove idempotency (insert mode skips existing rows).
+python scripts/migrate_sqlite_to_postgres.py \
+  --sqlite-path ./devhub-snapshot.db --no-archive
+```
+
+## Verification
+
+The report contains per-table source/inserted/updated/skipped counts and a
+`verified` flag. Verification checks that every source ID exists in the target,
+compares every column (timestamps normalized to UTC, booleans normalized) and
+accepts a `scrypt-v1` password hash in place of the legacy value. Extra target
+rows are reported but do not fail the run.
+
+Exit codes: `0` success, `1` verification/import failure, `2` missing target URL.
+
+## Rollback
+
+The importer never deletes or truncates target data, and the SQLite source is
+untouched. To abandon an import, restore the pre-import PostgreSQL backup or
+drop the freshly created target database. Do not attempt to "undo" by pointing
+the application back at SQLite in production.
+
+## Notes and limitations
+
+- Unknown extra SQLite columns are ignored and listed in the report; known
+  columns are always copied.
+- Natural-key conflicts (for example the same `github_repos.full_name` under a
+  different id) are not silently merged: insert mode skips them and verification
+  reports the missing id.
+- The importer targets the current seven-table schema. It is not compatible
+  with the legacy 22-table `0004_profile` schema and refuses it explicitly.
