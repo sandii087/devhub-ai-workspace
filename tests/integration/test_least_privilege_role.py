@@ -38,12 +38,18 @@ def _alembic(database_url: str, *args: str) -> subprocess.CompletedProcess:
     )
 
 
-def _psql_script(database_url: str) -> subprocess.CompletedProcess:
+def _psql_script(
+    database_url: str, role: str | None = None
+) -> subprocess.CompletedProcess:
     psql = shutil.which("psql")
     if psql is None:
         pytest.skip("psql is required for least-privilege role tests")
+    command = [psql, "-X", "-v", "ON_ERROR_STOP=1"]
+    if role is not None:
+        command.extend(["-v", f"app_role={role}"])
+    command.extend(["-f", str(SCRIPT), database_url])
     return subprocess.run(
-        [psql, "-X", "-v", "ON_ERROR_STOP=1", "-f", str(SCRIPT), database_url],
+        command,
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -59,13 +65,13 @@ def _prepare_migrated_database(database_url: str) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def _connect_as_app(database_url: str) -> psycopg.Connection:
+def _connect_as_app(database_url: str, user: str = "devhub_app") -> psycopg.Connection:
     parts = urlsplit(database_url)
     return psycopg.connect(
         host=parts.hostname,
         port=parts.port or 5432,
         dbname=parts.path.lstrip("/"),
-        user="devhub_app",
+        user=user,
         autocommit=True,
     )
 
@@ -161,6 +167,47 @@ def test_least_privilege_role_grants_and_denials(database_url):
             with pytest.raises(psycopg.Error) as exc_info:
                 app.execute(statement)
             assert exc_info.value.sqlstate == "42501", (statement, exc_info.value)
+
+
+def test_role_script_supports_custom_role_name(database_url):
+    _prepare_migrated_database(database_url)
+
+    result = _psql_script(database_url, role="devhub_app_staging")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    with psycopg.connect(database_url, autocommit=True) as admin:
+        attributes = admin.execute(
+            "SELECT rolsuper, rolcreaterole, rolcreatedb, rolbypassrls "
+            "FROM pg_roles WHERE rolname = 'devhub_app_staging'"
+        ).fetchone()
+        assert attributes == (False, False, False, False)
+        assert admin.execute(
+            "SELECT has_table_privilege('devhub_app_staging', 'public.users', 'SELECT')"
+        ).fetchone()[0] is True
+        assert admin.execute(
+            "SELECT has_table_privilege('devhub_app_staging', 'public.alembic_version', 'SELECT')"
+        ).fetchone()[0] is False
+
+    with _connect_as_app(database_url, user="devhub_app_staging") as app:
+        app.execute("SELECT * FROM public.users").fetchall()
+        with pytest.raises(psycopg.Error) as exc_info:
+            app.execute("CREATE TABLE public.should_fail (id integer)")
+        assert exc_info.value.sqlstate == "42501"
+
+
+def test_role_script_refuses_privileged_existing_role(database_url):
+    _prepare_migrated_database(database_url)
+    role = "devhub_app_privileged"
+    with psycopg.connect(database_url, autocommit=True) as admin:
+        admin.execute("DROP ROLE IF EXISTS devhub_app_privileged")
+        admin.execute("CREATE ROLE devhub_app_privileged LOGIN CREATEDB")
+    try:
+        result = _psql_script(database_url, role=role)
+        assert result.returncode != 0
+        assert "privileged attributes" in (result.stdout + result.stderr)
+    finally:
+        with psycopg.connect(database_url, autocommit=True) as admin:
+            admin.execute("DROP ROLE IF EXISTS devhub_app_privileged")
 
 
 def test_role_script_refuses_legacy_schema(database_url):

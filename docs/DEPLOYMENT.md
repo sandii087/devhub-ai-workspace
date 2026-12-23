@@ -8,7 +8,7 @@ fallback.
 
 | Variable | Production / staging | Notes |
 |---|---|---|
-| `DATABASE_URL` | **required** | Runtime URL using the least-privilege `devhub_app` role (`postgresql+psycopg://...`); plain `postgresql://` and `postgres://` are normalized automatically. |
+| `DATABASE_URL` | **required** | Runtime URL using the least-privilege runtime role (`devhub_app` production, `devhub_app_staging` staging; `postgresql+psycopg://...` or plain `postgresql://`, normalized automatically). |
 | `SECRET_KEY` | **required** | Long random value; the built-in default is rejected in production/staging. |
 | `ENVIRONMENT` | **required** | `production` or `staging`. Both fail closed. |
 | `PBKDF2_SALT` | until all users upgrade | Must match the salt used by old SQLite hashes (`devhub-salt` unless changed). Keep it stable. |
@@ -21,10 +21,11 @@ fallback.
 The process **fails closed**: in production and staging it refuses to start
 without `DATABASE_URL`, with a SQLite URL, or with the default `SECRET_KEY`.
 
-Use separate credentials: the runtime web service gets only `devhub_app`; the
-database owner/migration credential is used for Alembic, imports, backups and
-role provisioning, and must not be placed in the Render runtime service
-environment. See [POSTGRES_SECURITY.md](POSTGRES_SECURITY.md).
+Use separate credentials: the runtime web service gets only `devhub_app`
+(production) or `devhub_app_staging` (staging); the database owner/migration
+credential is used for Alembic, backups and role provisioning, and must not be
+placed in the Render runtime service environment. See
+[POSTGRES_SECURITY.md](POSTGRES_SECURITY.md).
 
 ## Local development
 
@@ -61,19 +62,21 @@ alembic -x dburl="$TEST_DATABASE_URL" downgrade base
 `0004_profile`). Never set `ALLOW_LEGACY_DATABASE=1` for that database.
 
 After migrations, provision/refresh the runtime role with
-`scripts/postgres_least_privilege.sql` and set its password interactively; see
-[POSTGRES_SECURITY.md](POSTGRES_SECURITY.md). RLS is deliberately not enabled
-on the current schema.
+`scripts/postgres_least_privilege.sql`, passing `-v app_role=devhub_app` for
+production or `-v app_role=devhub_app_staging` for staging, and set its password
+interactively; see [POSTGRES_SECURITY.md](POSTGRES_SECURITY.md) and
+[STAGING.md](STAGING.md). RLS is deliberately not enabled on the current
+schema.
 
 ## Data import from SQLite
 
-See [MIGRATION.md](MIGRATION.md). Always dry-run first with the owner/migration
-credential (the importer calls `setval`, which the runtime role cannot do):
-
-```bash
-python scripts/migrate_sqlite_to_postgres.py \
-  --sqlite-path ./devhub.db --database-url "$MIGRATION_DATABASE_URL" --dry-run
-```
+A **clean-start** production migration was approved on 2026-12-24. No local
+SQLite data is imported and the old Render service is preserved untouched.
+The importer in [MIGRATION.md](MIGRATION.md) remains a tested
+contingency/development tool; using it against production requires changing
+that decision with separate approval. Always dry-run first with the
+owner/migration credential (the importer calls `setval`, which the runtime role
+cannot do).
 
 ## Backend deployment (Render)
 
@@ -88,8 +91,15 @@ Production:
 
 Staging:
 - Use the staging-only [`render.yaml`](../render.yaml) Blueprint and
-  [STAGING.md](STAGING.md). It defines a separate `devhub-ai-staging` service
-  in Ohio and does not modify production environment variables.
+  [STAGING.md](STAGING.md). It defines a separate `devhub-ai-staging` free-plan
+  service in Ohio with no persistent disk, and does not modify production
+  environment variables.
+- Staging uses the prepared Neon Ohio database `devhub_staging` and runtime
+  role `devhub_app_staging`; local synthetic E2E verification has passed
+  against that database. Creating/deploying the Render/Vercel staging services
+  requires separate approval and a push.
+- Synthetic E2E verifier: `python3 scripts/verify_staging_e2e.py --base-url ...
+  --origin ...`; it refuses the production host by default.
 
 ## Frontend deployment (Vercel)
 
@@ -143,21 +153,38 @@ remain unmodified.
 ## Cutover checklist
 
 See [CUTOVER_RUNBOOK.md](CUTOVER_RUNBOOK.md) for commands and decision points.
+Clean-start items already completed locally/staging:
 
-- [ ] Authoritative source identified; Render recovery question resolved or
-      clean start explicitly approved.
-- [ ] SQLite snapshot created (if applicable), integrity-checked and hashed;
-      confirmed synthetic/local data is not being passed off as production data.
-- [ ] JSON archive written with mode `0600` and stored securely.
-- [ ] Dry run reports `verified: true` (`verification: OK`).
-- [ ] PostgreSQL pre-change backup taken and restore-tested in scratch.
-- [ ] `alembic upgrade head` and `alembic check` pass on the target.
-- [ ] Least-privilege `devhub_app` role provisioned; runtime URL verified.
-- [ ] Import verified (row counts, IDs, password hashes preserved).
-- [ ] `/health/ready` returns 200 with the runtime `devhub_app` URL.
-- [ ] Staging synthetic smoke test passed; legacy login upgrade tested only
-      with approved data/synthetic fixture.
-- [ ] Frontend smoke test: login, workspace create, code review, evaluation.
-- [ ] Rollback plan and previous deployment revision recorded.
-- [ ] Production cutover, imports, env changes, push and deploy separately
-      approved.
+- [x] Render Free plan/no persistent disk confirmed; clean-start approved.
+- [x] Local SQLite copies audited read-only as synthetic-only; not imported;
+      hashes unchanged and no SQLite file deleted.
+- [x] Isolated staging Neon database `devhub_staging` migrated to
+      `0001_current_app`; `devhub_app_staging` least-privilege role provisioned
+      and denials verified (`42501`).
+- [x] Staging `.env.staging` verified as fail-closed config; local staging-mode
+      synthetic E2E passed all 12 steps; production target `neondb` stayed at
+      zero rows with no `devhub_app` role.
+- [x] Dependencies audited (`npm audit` 0), backend/frontend tests, typecheck,
+      lint and build passed.
+- [x] Secrets ignored/untracked and checked before local commit/PR preparation;
+      no push/deploy performed.
+
+Remaining production/cloud steps (require separate explicit approval):
+
+- [ ] Push feature branch / open PR / create free-tier Render and Vercel
+      staging services; deploy staging and repeat synthetic E2E against the
+      cloud URLs.
+- [ ] Production pre-cutover Neon backup/branch taken and restore-tested in
+      scratch.
+- [ ] Production `devhub_app` least-privilege role provisioned and password
+      stored securely (owner credential kept out of Render).
+- [ ] Production Render env updated with runtime `DATABASE_URL`, fail-closed
+      `ENVIRONMENT=production`, TLS mode, `CORS_ORIGINS`, strong `SECRET_KEY`,
+      preserved `PBKDF2_SALT`.
+- [ ] Approved revision deployed; `/health` and `/health/ready` verified with
+      runtime role; approved production smoke checks passed.
+- [ ] Previous deployment revision and rollback path recorded; legacy
+      Singapore DB, Supabase, old Render resources and local SQLite preserved
+      untouched.
+- [ ] No paid resources purchased; no production data import/password reset/
+      deletion/deploy occurred without separate approval.

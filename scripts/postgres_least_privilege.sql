@@ -6,15 +6,25 @@
 --
 -- The role password is deliberately NOT in this file.  Set it separately from
 -- a secret store or interactively (for example with psql's \password command).
--- Use a plain postgresql:// owner/migration URL with psql:
+-- Use a plain postgresql:// owner/migration URL with psql. The role name
+-- defaults to devhub_app and can be overridden for isolated staging:
 --
---   psql "$MIGRATION_DATABASE_URL" -f scripts/postgres_least_privilege.sql
---   psql "$MIGRATION_DATABASE_URL" -c '\password devhub_app'
+--   psql "$MIGRATION_DATABASE_URL" -v app_role=devhub_app \
+--     -f scripts/postgres_least_privilege.sql
+--   psql "$MIGRATION_DATABASE_URL"   -- then interactively: \password devhub_app
 --
--- The runtime application uses devhub_app.  Schema migrations and the SQLite
--- importer (which calls setval) must use the owner/migration credential.
+--   psql "$STAGING_MIGRATION_DATABASE_URL" -v app_role=devhub_app_staging \
+--     -f scripts/postgres_least_privilege.sql
+--
+-- The runtime application uses the provisioned role.  Schema migrations and
+-- the SQLite importer (which calls setval) must use the owner/migration
+-- credential.
 
 \set ON_ERROR_STOP on
+\if :{?app_role}
+\else
+\set app_role devhub_app
+\endif
 
 BEGIN;
 
@@ -48,29 +58,58 @@ BEGIN
 END
 $$;
 
+SELECT set_config('devhub.app_role', :'app_role', true) \gset
+
+SELECT format(
+    'CREATE ROLE %I LOGIN '
+    'NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT',
+    :'app_role'
+)
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'app_role')
+\gexec
+
+-- PostgreSQL restricts SUPERUSER/BYPASSRLS clauses in ALTER ROLE to
+-- superusers. A Neon project owner is a non-superuser with CREATEROLE, so
+-- verify existing roles rather than attempting to rewrite those attributes.
 DO $$
+DECLARE
+    role_name text := current_setting('devhub.app_role');
+    attrs record;
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'devhub_app') THEN
-        CREATE ROLE devhub_app LOGIN
-            NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
-    ELSE
-        ALTER ROLE devhub_app WITH LOGIN
-            NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
+    SELECT * INTO attrs FROM pg_roles WHERE rolname = role_name;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Role % was not created', role_name;
+    END IF;
+    IF attrs.rolsuper OR attrs.rolcreatedb OR attrs.rolcreaterole
+       OR attrs.rolreplication OR attrs.rolbypassrls THEN
+        RAISE EXCEPTION
+            'Existing role % has privileged attributes; refusing to use it. '
+            'Recreate it as a least-privilege LOGIN NOINHERIT role first.',
+            role_name;
+    END IF;
+    IF NOT attrs.rolcanlogin OR attrs.rolinherit THEN
+        RAISE EXCEPTION
+            'Existing role % must be LOGIN NOINHERIT; refusing to alter it implicitly.',
+            role_name;
     END IF;
 END
 $$;
 
-ALTER ROLE devhub_app SET search_path = public, pg_catalog;
+SELECT format('ALTER ROLE %I SET search_path = public, pg_catalog', :'app_role') \gexec
 
 -- Database: connect only.  Remove any previous grants first so re-running the
 -- script is idempotent and cannot leave CREATE/TEMP grants behind.
-SELECT format('REVOKE ALL ON DATABASE %I FROM devhub_app', current_database()) \gexec
-SELECT format('GRANT CONNECT ON DATABASE %I TO devhub_app', current_database()) \gexec
+SELECT format(
+    'REVOKE ALL ON DATABASE %I FROM %I', current_database(), :'app_role'
+) \gexec
+SELECT format(
+    'GRANT CONNECT ON DATABASE %I TO %I', current_database(), :'app_role'
+) \gexec
 
 -- Schema: usage only; no CREATE for the app role or PUBLIC (PG 15+ default).
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-REVOKE ALL ON SCHEMA public FROM devhub_app;
-GRANT USAGE ON SCHEMA public TO devhub_app;
+REVOKE ALL ON SCHEMA public FROM :"app_role";
+GRANT USAGE ON SCHEMA public TO :"app_role";
 
 -- Current application tables: DML only.  No TRUNCATE, REFERENCES, TRIGGER,
 -- DDL, or access to alembic_version.  Future migrations must explicitly grant
@@ -83,7 +122,7 @@ REVOKE ALL ON TABLE
     public.agent_runs,
     public.evaluations,
     public.github_repos
-FROM devhub_app;
+FROM :"app_role";
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     public.users,
@@ -93,11 +132,11 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     public.agent_runs,
     public.evaluations,
     public.github_repos
-TO devhub_app;
+TO :"app_role";
 
 -- Sequences: USAGE and SELECT for nextval/currval.  No UPDATE, which is what
 -- setval() requires; imports and sequence resets use the owner/migration role.
-REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM devhub_app;
-GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO devhub_app;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM :"app_role";
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO :"app_role";
 
 COMMIT;

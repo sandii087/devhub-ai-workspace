@@ -1,5 +1,12 @@
 # SQLite to PostgreSQL data migration
 
+> **Clean-start decision (2026-12-24):** production uses the approved clean
+> start on Neon Ohio `neondb`; local SQLite data is **not** imported. The local
+> SQLite copies contain only synthetic test rows and remain untouched. This
+> importer is retained as a tested contingency/development tool; running it
+> against production would require changing the clean-start decision with
+> separate explicit approval.
+
 The importer is `scripts/migrate_sqlite_to_postgres.py`. It copies the seven
 current DevHub tables (`users`, `workspaces`, `projects`, `tasks`, `agent_runs`,
 `evaluations`, `github_repos`), preserves primary keys and foreign keys, and
@@ -37,7 +44,7 @@ the password with scrypt (`scrypt-v1$...`). No password reset is required.
 A configured `PBKDF2_SALT` is honored for legacy bare PBKDF2 hashes (default
 `devhub-salt`); see the compatibility test in `tests/unit/test_auth.py`.
 
-## Procedure
+## Procedure (contingency/development only; not part of clean-start cutover)
 
 ```bash
 # 0. Stop writers or accept that a snapshot is a point-in-time copy.
@@ -102,4 +109,5 @@ the application back at SQLite in production.
 - Local SQLite files audited in this workspace contain only synthetic test
   rows; do not treat them as the authoritative production source. See
   [READINESS_REPORT.md](READINESS_REPORT.md). The importer has not been run
-  against production data.
+  against production data, and the approved clean-start strategy does not use
+  it.

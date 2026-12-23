@@ -7,7 +7,8 @@ Use separate PostgreSQL credentials for administration and runtime:
 | Purpose | Credential | Used by |
 |---|---|---|
 | Schema, backups, imports | Database owner / migration role (the Neon project owner or a dedicated migration role) | `alembic`, `scripts/migrate_sqlite_to_postgres.py`, `pg_dump`/restore, role provisioning. Never put this credential in the long-running web service environment. |
-| Application runtime | `devhub_app` | Render web service `DATABASE_URL` only. |
+| Application runtime (production) | `devhub_app` | Production Render web service `DATABASE_URL` only (not created yet; requires cutover approval). |
+| Application runtime (staging) | `devhub_app_staging` | Isolated staging service `DATABASE_URL` only; provisioned in `devhub_staging`. |
 
 The runtime role is intentionally unable to run migrations, reset sequences with
 `setval`, read `alembic_version`, truncate tables, or perform DDL. Run
@@ -27,19 +28,28 @@ migrated to the seven current application tables.
 # 1. Migrate the target with the owner/migration credential first.
 alembic -x dburl="$MIGRATION_DATABASE_URL" upgrade head
 
-# 2. Create/refresh devhub_app and apply its grants.
+# 2. Create/refresh the runtime role and apply its grants.
+#    Use -v app_role=devhub_app_staging for the isolated staging database.
 psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 \
+  -v app_role=devhub_app \
   -f scripts/postgres_least_privilege.sql
 
 # 3. Set the role password interactively (never put it in this repo or shell
-#    history; use psql's prompt or the Neon console/SQL role UI).
-psql "$MIGRATION_DATABASE_URL" -c '\password devhub_app'
+#    history; use an interactive psql session and \password, or the Neon
+#    console/SQL role UI).
+psql "$MIGRATION_DATABASE_URL"
+# then at the interactive psql prompt:
+#   \password devhub_app
 ```
 
-The script needs permission to create/alter roles. On Neon, run it as the
-project owner from an admin session; if the owner cannot create roles, create
-the role in the Neon console first and then run the script to apply the grants.
-The password is deliberately not stored in the SQL file.
+The script needs permission to create roles. On Neon, run it as the project
+owner from an admin session; if the owner cannot create roles, create the role
+in the Neon console first and then run the script to apply the grants. The
+Neon owner is a non-superuser with `CREATEROLE`; PostgreSQL does not let it
+alter `SUPERUSER`/`BYPASSRLS` clauses, so the script creates least-privilege
+roles once and verifies existing role attributes, refusing privileged or
+unexpected roles rather than rewriting them implicitly. The password is
+deliberately not stored in the SQL file.
 
 After a future migration adds a table, grant only the required privileges
 explicitly; the script does not configure automatic default privileges.
@@ -53,18 +63,28 @@ explicitly; the script does not configure automatic default privileges.
 | `users`, `workspaces`, `projects`, `tasks`, `agent_runs`, `evaluations`, `github_repos` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` | No `TRUNCATE`, `REFERENCES`, `TRIGGER`, or DDL. |
 | Sequences in `public` | `USAGE`, `SELECT` | Allows `nextval`/`currval`, not `setval` (which needs `UPDATE`). |
 | `alembic_version` | none | Migrations are an owner/migration-role operation. |
-| Role attributes | `LOGIN NOINHERIT`, `NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS` | Validated by `tests/integration/test_least_privilege_role.py` on a throwaway local cluster. |
+| Role attributes | `LOGIN NOINHERIT`, `NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS` | Validated locally by `tests/integration/test_least_privilege_role.py` and verified on Neon staging as `devhub_app_staging`. |
+
+Verified on the isolated Neon staging database `devhub_staging`: the runtime
+connection reads the seven app tables, while `SELECT alembic_version`,
+`CREATE TABLE`, `ALTER TABLE`, `TRUNCATE`, `setval`, and `CREATE ROLE` all fail
+with SQLSTATE `42501`. The production target `neondb` remains empty and has no
+`devhub_app_staging` table privileges.
 
 ## Credential handling and rotation
 
-- Keep `.env.neon-validation` uncommitted and ignored (it is listed in
-  `.gitignore`); it contains a database URL with a password.
-- Never paste a database URL into logs, issues, chat, or documentation. Use
-  credential redaction when checking connectivity.
-- To rotate the runtime password, set a new password for `devhub_app` in the
-  Neon console or with `\password`, update the secret store/Render environment
-  variable, restart the service, and verify `/health/ready`. No application
-  code change is required.
+- Keep `.env.neon-validation` (owner credential) and `.env.staging` (staging
+  runtime credential plus generated `SECRET_KEY`) uncommitted and ignored; both
+  are listed in `.gitignore`. `.env.staging` is mode `0600` locally.
+- Never paste a database URL, password, bearer token or secret into logs,
+  issues, chat, or documentation. Use credential redaction when checking
+  connectivity. Never run the staging E2E verifier against production without
+  explicit separate approval; it refuses the production host by default.
+- To rotate the runtime password, set a new password for `devhub_app` (or
+  `devhub_app_staging`) in the Neon console or with an interactive `\password`,
+  update the secret store/Render environment variable, restart the service,
+  and verify `/health/ready`. No application code change is required. Never
+  reuse the owner credential as a runtime credential.
 - Rotate the owner/migration credential separately and keep it out of the
   Render runtime environment.
 - Rotate any credential that may have been echoed into session output and
@@ -75,7 +95,8 @@ explicitly; the script does not configure automatic default privileges.
 **Decision: do not enable RLS on the current schema.** Least privilege and the
 application authorization layer remain the controls. RLS is not claimed as
 implemented, and all seven tables currently have `relrowsecurity = false` and
-`relforcerowsecurity = false`.
+`relforcerowsecurity = false` on both the validation target and the isolated
+staging database.
 
 Why RLS is not a safe drop-in with the current seven-table model:
 

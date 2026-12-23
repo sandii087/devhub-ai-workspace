@@ -1,7 +1,7 @@
 import Link from "next/link"
 import { useEffect, useState } from "react"
 import { AppShell, Card, Stat } from "../components/layout/AppShell"
-import { backendHealth } from "../lib/api"
+import { API_HOST, backendHealth } from "../lib/api"
 
 const FEATURES = [
   { href: "/workspaces", title: "Workspaces", desc: "Organize work with permission-based access.", cta: "Manage workspaces" },
@@ -26,7 +26,7 @@ export default function Dashboard() {
   return (
     <AppShell title="Dashboard" subtitle="AI-powered developer collaboration workspace.">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
-        <Stat label="Backend API" value={health === "online" ? "Live" : health === "offline" ? "Down" : "…"} hint="devhub-ai-workspace.onrender.com" />
+        <Stat label="Backend API" value={health === "online" ? "Live" : health === "offline" ? "Down" : "…"} hint={API_HOST} />
         <Stat label="AI models" value="25+" hint="Gemini free tier" />
         <Stat label="AI agents" value="7" hint="Code review, debug, QA, docs, planning, eval, repo" />
         <Stat label="Auth" value="JWT" hint="Role-based access" />

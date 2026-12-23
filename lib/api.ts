@@ -1,6 +1,8 @@
 export const API_URL =
   process.env.NEXT_PUBLIC_API_URL || "https://devhub-ai-workspace.onrender.com"
 
+export const API_HOST = new URL(API_URL).host
+
 export function getToken(): string | null {
   if (typeof window === "undefined") return null
   return window.localStorage.getItem("devhub_token")

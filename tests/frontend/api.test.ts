@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { API_URL, api, getToken, setToken } from "../../lib/api"
+import { API_HOST, API_URL, api, getToken, setToken } from "../../lib/api"
+
+describe("api host", () => {
+  it("derives the displayed backend host from the configured API URL", () => {
+    expect(API_HOST).toBe(new URL(API_URL).host)
+  })
+})
 
 describe("token storage", () => {
   beforeEach(() => window.localStorage.clear())

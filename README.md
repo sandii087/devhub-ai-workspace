@@ -24,7 +24,7 @@ devhub/                 canonical Python package
   auth_routes.py        /api/auth/*
   main.py               FastAPI app
 migrations/             Alembic migration chain (0001_current_app)
-scripts/                SQLite -> PostgreSQL importer
+scripts/                importer, least-privilege role SQL, staging E2E verifier
 tests/                  backend (pytest) and frontend (vitest) tests
 docs/                   deployment and migration runbooks
 main.py                 root ASGI shim for `uvicorn main:app`
@@ -35,6 +35,7 @@ main.py                 root ASGI shim for `uvicorn main:app`
 ```bash
 pip install -e '.[test]'
 cp .env.example .env
+set -a; source .env; set +a   # load locally; never commit .env
 alembic upgrade head
 uvicorn main:app --reload
 ```
@@ -58,7 +59,12 @@ python3 -m pytest -q
 # Frontend
 npm test
 npm run typecheck
+npm run lint
 npm run build
+
+# Staging synthetic E2E against a staging-mode API server (never production)
+python3 scripts/verify_staging_e2e.py \
+  --base-url http://127.0.0.1:8765 --origin https://<staging-project>.vercel.app
 ```
 
 ## Documentation
@@ -76,4 +82,6 @@ npm run build
 Migration tooling refuses to touch the legacy 22-table DevHub database
 (`0004_profile`). Cloud databases are never modified by tests or local scripts.
 Staging and production fail closed: both require PostgreSQL and a non-default
-`SECRET_KEY`, and production cutover requires separate approval.
+`SECRET_KEY`, and production cutover requires separate approval. The approved
+clean-start strategy does not import local SQLite data; the existing Render
+service, legacy Singapore database and Supabase project are preserved.

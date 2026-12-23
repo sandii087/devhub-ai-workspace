@@ -26,7 +26,8 @@ the current seven-table application in this workspace, whose chain is
 - `scripts/migrate_sqlite_to_postgres.py` refuses the same legacy schema.
 - Never set `ALLOW_LEGACY_DATABASE=1` against the Singapore database.
 
-Future isolated validation belongs in the new Neon Ohio project, and only with
-explicit approval. Local SQLite snapshots audited on this machine use the
+The legacy database remains untouched. Staging and the approved clean-start
+production target live in the separate Neon Ohio project with the current
+seven-table schema. Local SQLite snapshots audited on this machine use the
 current seven-table schema and contain only synthetic test data; they are not
 the legacy database. See [READINESS_REPORT.md](READINESS_REPORT.md).
