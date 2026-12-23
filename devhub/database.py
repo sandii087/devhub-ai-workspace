@@ -4,6 +4,10 @@ The public function signatures and returned dictionaries are kept compatible
 with the original SQLite implementation.  SQLAlchemy handles both PostgreSQL
 (production) and SQLite (local development/tests); PostgreSQL is the only
 supported production backend.
+
+Every database session on PostgreSQL sets the transaction-local RLS identity
+(``app.current_user_id`` / ``app.auth_username``) so row-level policies mirror
+the application-level ownership and visibility rules below.
 """
 
 from __future__ import annotations
@@ -11,7 +15,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from .db import get_engine, session_scope
@@ -114,6 +118,7 @@ def _agent_run_dict(run: AgentRun) -> dict:
     return {
         "id": run.id,
         "name": run.name,
+        "owner_id": run.owner_id,
         "project_id": run.project_id,
         "agent_type": run.agent_type,
         "status": run.status,
@@ -128,6 +133,7 @@ def _evaluation_dict(item: Evaluation) -> dict:
     return {
         "id": item.id,
         "name": item.name,
+        "owner_id": item.owner_id,
         "prompt": item.prompt,
         "expected_output": item.expected_output,
         "actual_output": item.actual_output,
@@ -143,6 +149,7 @@ def _github_repo_dict(repo: GithubRepo) -> dict:
     return {
         "id": repo.id,
         "name": repo.name,
+        "owner_id": repo.owner_id,
         "full_name": repo.full_name,
         "description": repo.description,
         "private": bool(repo.private),
@@ -153,6 +160,51 @@ def _github_repo_dict(repo: GithubRepo) -> dict:
         "fork_count": repo.fork_count,
         "project_id": repo.project_id,
     }
+
+
+def _project_visibility_clause(user_id: int):
+    """Projects visible to ``user_id``.
+
+    A project is visible when the user owns it, owns its workspace, or when
+    both the project and its workspace (if any) are public.  A public project
+    inside a private workspace is *not* visible to unrelated users.
+    """
+    return or_(
+        Project.owner_id == user_id,
+        Workspace.owner_id == user_id,
+        and_(
+            Project.is_private.is_(False),
+            or_(Project.workspace_id.is_(None), Workspace.is_private.is_(False)),
+        ),
+    )
+
+
+def _visible_project_ids(user_id: int):
+    return (
+        select(Project.id)
+        .outerjoin(Workspace, Project.workspace_id == Workspace.id)
+        .where(_project_visibility_clause(user_id))
+    )
+
+
+def _project_write_allowed(session, project_id: int, user_id: int) -> bool:
+    project = session.get(Project, project_id)
+    if project is None:
+        return False
+    if project.owner_id == user_id:
+        return True
+    if project.workspace_id is None:
+        return False
+    workspace = session.get(Workspace, project.workspace_id)
+    return workspace is not None and workspace.owner_id == user_id
+
+
+def _ensure_project_write_access(session, project_id: int, owner_id: int) -> None:
+    project = session.get(Project, project_id)
+    if project is None:
+        raise ValueError("Project not found")
+    if not _project_write_allowed(session, project_id, owner_id):
+        raise ValueError("Not authorized to modify this project")
 
 
 def get_connection():
@@ -169,7 +221,7 @@ def init_db() -> None:
 def create_user(email: str, username: str, password: str, role: str = "viewer") -> dict:
     hashed = hash_password(password)
     try:
-        with session_scope() as session:
+        with session_scope(auth_username=username) as session:
             user = User(
                 email=email,
                 username=username,
@@ -184,19 +236,19 @@ def create_user(email: str, username: str, password: str, role: str = "viewer") 
 
 
 def get_user(user_id: int) -> Optional[dict]:
-    with session_scope() as session:
+    with session_scope(user_id=user_id) as session:
         user = session.get(User, user_id)
         return _user_dict(user) if user else None
 
 
 def get_user_by_username(username: str) -> Optional[dict]:
-    with session_scope() as session:
+    with session_scope(auth_username=username) as session:
         user = session.scalar(select(User).where(User.username == username))
         return _user_dict(user) if user else None
 
 
 def authenticate_user(username: str, password: str) -> Optional[dict]:
-    with session_scope() as session:
+    with session_scope(auth_username=username) as session:
         user = session.scalar(select(User).where(User.username == username))
         if user is None or not user.password_hash:
             return None
@@ -217,7 +269,7 @@ def authenticate_user(username: str, password: str) -> Optional[dict]:
 def create_workspace(
     name: str, description: Optional[str], owner_id: int, is_private: bool = True
 ) -> dict:
-    with session_scope() as session:
+    with session_scope(user_id=owner_id) as session:
         workspace = Workspace(
             name=name,
             description=description,
@@ -235,14 +287,19 @@ def create_workspace(
         }
 
 
-def get_workspace(workspace_id: int) -> Optional[dict]:
-    with session_scope() as session:
-        workspace = session.get(Workspace, workspace_id)
+def get_workspace(workspace_id: int, user_id: Optional[int] = None) -> Optional[dict]:
+    with session_scope(user_id=user_id) as session:
+        statement = select(Workspace).where(Workspace.id == workspace_id)
+        if user_id is not None:
+            statement = statement.where(
+                or_(Workspace.owner_id == user_id, Workspace.is_private.is_(False))
+            )
+        workspace = session.scalar(statement)
         return _workspace_dict(workspace) if workspace else None
 
 
 def get_workspaces(user_id: int) -> List[dict]:
-    with session_scope() as session:
+    with session_scope(user_id=user_id) as session:
         rows = session.scalars(
             select(Workspace)
             .where(or_(Workspace.owner_id == user_id, Workspace.is_private.is_(False)))
@@ -259,7 +316,12 @@ def create_project(
     is_private: bool = True,
     github_repo_url: Optional[str] = None,
 ) -> dict:
-    with session_scope() as session:
+    with session_scope(user_id=owner_id) as session:
+        workspace = session.get(Workspace, workspace_id)
+        if workspace is None:
+            raise ValueError("Workspace not found")
+        if workspace.owner_id != owner_id:
+            raise ValueError("Not authorized to create projects in this workspace")
         project = Project(
             name=name,
             description=description,
@@ -281,30 +343,28 @@ def create_project(
         }
 
 
-def get_project(project_id: int) -> Optional[dict]:
-    with session_scope() as session:
-        project = session.get(Project, project_id)
+def get_project(project_id: int, user_id: Optional[int] = None) -> Optional[dict]:
+    with session_scope(user_id=user_id) as session:
+        statement = (
+            select(Project)
+            .outerjoin(Workspace, Project.workspace_id == Workspace.id)
+            .where(Project.id == project_id)
+        )
+        if user_id is not None:
+            statement = statement.where(_project_visibility_clause(user_id))
+        project = session.scalars(statement).first()
         return _project_dict(project) if project else None
 
 
-def get_projects(workspace_id: int = None, user_id: int = None) -> List[dict]:
-    with session_scope() as session:
-        statement = select(Project)
+def get_projects(
+    workspace_id: Optional[int] = None, user_id: Optional[int] = None
+) -> List[dict]:
+    with session_scope(user_id=user_id) as session:
+        statement = select(Project).outerjoin(Workspace, Project.workspace_id == Workspace.id)
         if workspace_id is not None:
             statement = statement.where(Project.workspace_id == workspace_id)
         if user_id is not None:
-            if workspace_id is not None:
-                statement = statement.join(
-                    Workspace, Project.workspace_id == Workspace.id
-                ).where(
-                    or_(
-                        Project.owner_id == user_id,
-                        Project.is_private.is_(False),
-                        Workspace.owner_id == user_id,
-                    )
-                )
-            else:
-                statement = statement.where(Project.owner_id == user_id)
+            statement = statement.where(_project_visibility_clause(user_id))
         rows = session.scalars(statement.order_by(Project.id)).all()
         return [_project_dict(row) for row in rows]
 
@@ -319,7 +379,8 @@ def create_task(
     priority: str = "medium",
     due_date: Optional[str] = None,
 ) -> dict:
-    with session_scope() as session:
+    with session_scope(user_id=owner_id) as session:
+        _ensure_project_write_access(session, project_id, owner_id)
         task = Task(
             title=title,
             description=description,
@@ -351,7 +412,7 @@ def get_tasks(
     status: str = None,
     user_id: int = None,
 ) -> List[dict]:
-    with session_scope() as session:
+    with session_scope(user_id=user_id) as session:
         statement = select(Task)
         if project_id is not None:
             statement = statement.where(Task.project_id == project_id)
@@ -360,33 +421,35 @@ def get_tasks(
         if status is not None:
             statement = statement.where(Task.status == status)
         if user_id is not None:
-            visible_projects = (
-                select(Project.id)
-                .outerjoin(Workspace, Project.workspace_id == Workspace.id)
-                .where(
-                    or_(
-                        Project.owner_id == user_id,
-                        Project.is_private.is_(False),
-                        Workspace.owner_id == user_id,
-                        Workspace.is_private.is_(False),
-                    )
-                )
-            )
+            visible_projects = _visible_project_ids(user_id)
             statement = statement.where(
                 or_(
-                    Task.project_id.in_(visible_projects),
-                    Task.owner_id == user_id,
-                    Task.assignee_id == user_id,
+                    and_(
+                        Task.project_id.is_not(None),
+                        Task.project_id.in_(visible_projects),
+                    ),
+                    and_(
+                        Task.project_id.is_(None),
+                        or_(Task.owner_id == user_id, Task.assignee_id == user_id),
+                    ),
                 )
             )
         rows = session.scalars(statement.order_by(Task.id)).all()
         return [_task_dict(row) for row in rows]
 
 
-def create_agent_run(name: str, project_id: int = None, agent_type: str = "general") -> dict:
-    with session_scope() as session:
+def create_agent_run(
+    name: str,
+    project_id: int = None,
+    agent_type: str = "general",
+    owner_id: Optional[int] = None,
+) -> dict:
+    with session_scope(user_id=owner_id) as session:
+        if project_id is not None and owner_id is not None:
+            _ensure_project_write_access(session, project_id, owner_id)
         run = AgentRun(
             name=name,
+            owner_id=owner_id,
             project_id=project_id,
             agent_type=agent_type,
             status="pending",
@@ -397,6 +460,7 @@ def create_agent_run(name: str, project_id: int = None, agent_type: str = "gener
         return {
             "id": run.id,
             "name": name,
+            "owner_id": owner_id,
             "project_id": project_id,
             "agent_type": agent_type,
             "status": "pending",
@@ -408,9 +472,20 @@ def update_agent_run(
     status: str,
     output: Optional[str] = None,
     error: Optional[str] = None,
+    user_id: Optional[int] = None,
 ) -> dict:
-    with session_scope() as session:
+    with session_scope(user_id=user_id) as session:
         run = session.get(AgentRun, run_id)
+        if user_id is not None:
+            allowed = run is not None and (
+                run.owner_id == user_id
+                or (
+                    run.project_id is not None
+                    and _project_write_allowed(session, run.project_id, user_id)
+                )
+            )
+            if not allowed:
+                raise ValueError("Not authorized to update this agent run")
         if run is not None:
             run.status = status
             if output is not None:
@@ -431,10 +506,18 @@ def create_evaluation(
     evidence: Optional[str] = None,
     agent_name: Optional[str] = None,
     run_id: int = None,
+    owner_id: Optional[int] = None,
 ) -> dict:
-    with session_scope() as session:
+    with session_scope(user_id=owner_id) as session:
+        if run_id is not None:
+            run = session.get(AgentRun, run_id)
+            if run is None:
+                raise ValueError("Agent run not found")
+            if owner_id is not None and run.owner_id is not None and run.owner_id != owner_id:
+                raise ValueError("Not authorized to evaluate this agent run")
         evaluation = Evaluation(
             name=name,
+            owner_id=owner_id,
             prompt=prompt,
             expected_output=expected_output,
             actual_output=actual_output,
@@ -448,6 +531,7 @@ def create_evaluation(
         return {
             "id": evaluation.id,
             "name": name,
+            "owner_id": owner_id,
             "prompt": prompt,
             "expected_output": expected_output,
             "actual_output": actual_output,
@@ -458,13 +542,17 @@ def create_evaluation(
         }
 
 
-def get_evaluations(agent_name: str = None, verdict: str = None) -> List[dict]:
-    with session_scope() as session:
+def get_evaluations(
+    agent_name: str = None, verdict: str = None, user_id: Optional[int] = None
+) -> List[dict]:
+    with session_scope(user_id=user_id) as session:
         statement = select(Evaluation)
         if agent_name is not None:
             statement = statement.where(Evaluation.agent_name == agent_name)
         if verdict is not None:
             statement = statement.where(Evaluation.verdict == verdict)
+        if user_id is not None:
+            statement = statement.where(Evaluation.owner_id == user_id)
         rows = session.scalars(statement.order_by(Evaluation.id)).all()
         return [_evaluation_dict(row) for row in rows]
 
@@ -480,9 +568,11 @@ def upsert_github_repo(
     stars: int,
     fork_count: int,
     project_id: int = None,
+    owner_id: Optional[int] = None,
 ) -> dict:
     values = {
         "name": name,
+        "owner_id": owner_id,
         "full_name": full_name,
         "description": description,
         "private": bool(private),
@@ -495,7 +585,9 @@ def upsert_github_repo(
     }
     for attempt in range(2):
         try:
-            with session_scope() as session:
+            with session_scope(user_id=owner_id) as session:
+                if project_id is not None and owner_id is not None:
+                    _ensure_project_write_access(session, project_id, owner_id)
                 repo = session.scalar(select(GithubRepo).where(GithubRepo.full_name == full_name))
                 if repo is None:
                     repo = GithubRepo(**values)

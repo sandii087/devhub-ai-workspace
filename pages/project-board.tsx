@@ -14,7 +14,7 @@ const SEED: Task[] = [
   { id: "t1", title: "Wire code review agent endpoint", status: "in_progress", priority: "high" },
   { id: "t2", title: "Fix Tailwind/PostCSS pipeline", status: "done", priority: "high" },
   { id: "t3", title: "Add evaluation lab UI", status: "todo", priority: "medium" },
-  { id: "t4", title: "Document RAG interface", status: "todo", priority: "low" },
+  { id: "t4", title: "Document knowledge search", status: "todo", priority: "low" },
 ]
 
 const LS_KEY = "devhub_tasks"

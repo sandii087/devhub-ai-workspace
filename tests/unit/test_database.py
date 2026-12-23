@@ -184,18 +184,166 @@ def test_project_and_task_visibility_isolation(database_url):
     alice = create_user("alice2@test.com", "alice2", "password1")
     bob = create_user("bob2@test.com", "bob2", "password1")
     charlie = create_user("charlie2@test.com", "charlie2", "password1")
-    alice_ws = create_workspace("Alice WS", "", alice["id"], is_private=True)
-    alice_project = create_project("Alice Project", "", alice_ws["id"], alice["id"], is_private=True)
-    alice_task = create_task("Alice Task", "", alice_project["id"], alice["id"])
-    bob_project = create_project("Bob Project", "", alice_ws["id"], bob["id"], is_private=True)
+    alice_private_ws = create_workspace("Alice private WS", "", alice["id"], is_private=True)
+    alice_public_ws = create_workspace("Alice public WS", "", alice["id"], is_private=False)
+    bob_ws = create_workspace("Bob private WS", "", bob["id"], is_private=True)
 
-    assert get_projects(workspace_id=alice_ws["id"], user_id=alice["id"])
-    assert [item["id"] for item in get_projects(workspace_id=alice_ws["id"], user_id=bob["id"])] == [
-        bob_project["id"]
-    ]
-    assert get_projects(workspace_id=alice_ws["id"], user_id=charlie["id"]) == []
-    assert [task["id"] for task in get_tasks(user_id=alice["id"])] == [alice_task["id"]]
-    assert get_tasks(user_id=charlie["id"]) == []
+    alice_private_project = create_project(
+        "Alice private project", "", alice_private_ws["id"], alice["id"], is_private=True
+    )
+    # A public project inside a private workspace must stay hidden from
+    # unrelated users along with the private workspace's tasks.
+    alice_hidden_public_project = create_project(
+        "Alice misplaced public project",
+        "",
+        alice_private_ws["id"],
+        alice["id"],
+        is_private=False,
+    )
+    alice_public_project = create_project(
+        "Alice public project", "", alice_public_ws["id"], alice["id"], is_private=False
+    )
+    bob_project = create_project(
+        "Bob private project", "", bob_ws["id"], bob["id"], is_private=True
+    )
+
+    alice_private_task = create_task(
+        "Alice private task", "", alice_private_project["id"], alice["id"]
+    )
+    alice_hidden_task = create_task(
+        "Alice hidden task", "", alice_hidden_public_project["id"], alice["id"]
+    )
+    alice_public_task = create_task(
+        "Alice public task", "", alice_public_project["id"], alice["id"]
+    )
+    bob_task = create_task("Bob task", "", bob_project["id"], bob["id"])
+
+    alice_projects = {item["id"] for item in get_projects(user_id=alice["id"])}
+    bob_projects = {item["id"] for item in get_projects(user_id=bob["id"])}
+    charlie_projects = {item["id"] for item in get_projects(user_id=charlie["id"])}
+    assert alice_projects == {
+        alice_private_project["id"],
+        alice_hidden_public_project["id"],
+        alice_public_project["id"],
+    }
+    assert bob_projects == {bob_project["id"], alice_public_project["id"]}
+    assert alice_public_project["id"] in charlie_projects
+    assert alice_private_project["id"] not in charlie_projects
+    assert alice_hidden_public_project["id"] not in charlie_projects
+    assert get_projects(workspace_id=alice_private_ws["id"], user_id=bob["id"]) == []
+    assert get_projects(workspace_id=alice_private_ws["id"], user_id=charlie["id"]) == []
+
+    alice_task_ids = {task["id"] for task in get_tasks(user_id=alice["id"])}
+    bob_task_ids = {task["id"] for task in get_tasks(user_id=bob["id"])}
+    charlie_task_ids = {task["id"] for task in get_tasks(user_id=charlie["id"])}
+    assert alice_task_ids == {
+        alice_private_task["id"],
+        alice_hidden_task["id"],
+        alice_public_task["id"],
+    }
+    assert bob_task_ids == {bob_task["id"], alice_public_task["id"]}
+    assert charlie_task_ids == {alice_public_task["id"]}
+
+
+def test_cross_workspace_project_creation_denied(database_url):
+    from devhub.database import create_project, create_user, create_workspace
+
+    alice = create_user("ownerws@test.com", "ownerws", "password1")
+    bob = create_user("intruderws@test.com", "intruderws", "password1")
+    workspace = create_workspace("Alice workspace", "", alice["id"], is_private=True)
+    public_workspace = create_workspace("Alice public workspace", "", alice["id"], is_private=False)
+
+    with pytest.raises(ValueError, match="Not authorized"):
+        create_project("Intruder", "", workspace["id"], bob["id"])
+    with pytest.raises(ValueError, match="Not authorized"):
+        create_project("Intruder public", "", public_workspace["id"], bob["id"])
+
+    created = create_project("Alice project", "", workspace["id"], alice["id"])
+    with pytest.raises(ValueError, match="Not authorized"):
+        from devhub.database import create_task
+
+        create_task("Intruder task", "", created["id"], bob["id"])
+
+
+def test_get_workspace_and_project_are_scoped(database_url):
+    from devhub.database import (
+        create_project,
+        create_user,
+        create_workspace,
+        get_project,
+        get_workspace,
+    )
+
+    alice = create_user("scopealice@test.com", "scopealice", "password1")
+    bob = create_user("scopebob@test.com", "scopebob", "password1")
+    private_ws = create_workspace("Private", "", alice["id"], is_private=True)
+    public_ws = create_workspace("Public", "", alice["id"], is_private=False)
+    private_project = create_project("Private project", "", private_ws["id"], alice["id"], is_private=True)
+    public_project = create_project("Public project", "", public_ws["id"], alice["id"], is_private=False)
+
+    assert get_workspace(private_ws["id"], user_id=bob["id"]) is None
+    assert get_workspace(public_ws["id"], user_id=bob["id"])["id"] == public_ws["id"]
+    assert get_workspace(private_ws["id"], user_id=alice["id"])["id"] == private_ws["id"]
+
+    assert get_project(private_project["id"], user_id=bob["id"]) is None
+    assert get_project(public_project["id"], user_id=bob["id"])["id"] == public_project["id"]
+    assert get_project(private_project["id"], user_id=alice["id"])["id"] == private_project["id"]
+
+
+def test_evaluation_and_agent_run_ownership(database_url):
+    from devhub.database import (
+        create_agent_run,
+        create_evaluation,
+        create_user,
+        get_evaluations,
+        update_agent_run,
+    )
+
+    alice = create_user("evalalice@test.com", "evalalice", "password1")
+    bob = create_user("evalbob@test.com", "evalbob", "password1")
+
+    alice_run = create_agent_run("Alice run", agent_type="code_review", owner_id=alice["id"])
+    assert alice_run["owner_id"] == alice["id"]
+    bob_run = create_agent_run("Bob run", agent_type="code_review", owner_id=bob["id"])
+
+    alice_eval = create_evaluation(
+        "Alice eval",
+        "prompt",
+        "expected",
+        "actual",
+        verdict="pass",
+        agent_name="code-review",
+        run_id=alice_run["id"],
+        owner_id=alice["id"],
+    )
+    bob_eval = create_evaluation(
+        "Bob eval",
+        "prompt",
+        "expected",
+        "actual",
+        verdict="fail",
+        agent_name="code-review",
+        run_id=bob_run["id"],
+        owner_id=bob["id"],
+    )
+    assert alice_eval["owner_id"] == alice["id"]
+    assert [item["id"] for item in get_evaluations(user_id=alice["id"])] == [alice_eval["id"]]
+    assert [item["id"] for item in get_evaluations(user_id=bob["id"])] == [bob_eval["id"]]
+
+    with pytest.raises(ValueError, match="Not authorized"):
+        create_evaluation(
+            "Cross-user eval",
+            "prompt",
+            "expected",
+            "actual",
+            run_id=alice_run["id"],
+            owner_id=bob["id"],
+        )
+
+    updated = update_agent_run(alice_run["id"], "completed", "ok", user_id=alice["id"])
+    assert updated["status"] == "completed"
+    with pytest.raises(ValueError, match="Not authorized"):
+        update_agent_run(alice_run["id"], "failed", user_id=bob["id"])
 
 
 def test_postgres_driver_and_pool(database_url):
@@ -214,8 +362,17 @@ def test_foreign_keys_are_enforced(database_url):
     from devhub.database import create_task, create_user
 
     user = create_user("fk@test.com", "fkuser", "password1")
-    with pytest.raises(IntegrityError):
+    with pytest.raises(ValueError, match="Project not found"):
         create_task("Orphan", "", project_id=99999, owner_id=user["id"])
+
+    # The database still enforces foreign keys for any direct write path.
+    from devhub.db import session_scope
+    from devhub.orm import Task
+
+    with pytest.raises(IntegrityError):
+        with session_scope(user_id=user["id"]) as session:
+            session.add(Task(title="Orphan", project_id=99999, owner_id=user["id"]))
+            session.flush()
 
 
 def test_user_lookup_helpers(database_url):

@@ -7,11 +7,11 @@ const FEATURES = [
   { href: "/workspaces", title: "Workspaces", desc: "Organize work with permission-based access.", cta: "Manage workspaces" },
   { href: "/projects", title: "Projects", desc: "Track projects and their tasks per workspace.", cta: "View projects" },
   { href: "/project-board", title: "Kanban Board", desc: "Drag tasks across todo, in progress and done.", cta: "Open board" },
-  { href: "/ai-chat", title: "AI Assistant", desc: "Code review through the live DevHub agents API.", cta: "Chat with AI" },
-  { href: "/agents", title: "AI Agents", desc: "Code review, debugging, QA, docs, planning, evaluation.", cta: "Inspect agents" },
-  { href: "/evaluation", title: "Evaluation Lab", desc: "Score agent outputs with pass / fail verdicts.", cta: "Open lab" },
-  { href: "/knowledge", title: "Knowledge Base", desc: "Grounded answers over your documents (RAG).", cta: "Browse knowledge" },
-  { href: "/repos", title: "Repository Intelligence", desc: "Analyze public repositories and pull requests.", cta: "Analyze repos" },
+  { href: "/ai-chat", title: "Code Review Assistant", desc: "Run deterministic, rule-based code review via the signed-in DevHub API.", cta: "Open reviewer" },
+  { href: "/agents", title: "Agent Tools", desc: "Two rule-based endpoints are live; the other agent scaffolds are not exposed yet.", cta: "Inspect agents" },
+  { href: "/evaluation", title: "Evaluation Lab", desc: "Record heuristic pass / fail / needs-review verdicts for submitted output.", cta: "Open lab" },
+  { href: "/knowledge", title: "Knowledge Base", desc: "Local keyword search over a few built-in notes in the browser.", cta: "Browse notes" },
+  { href: "/repos", title: "Repository Intelligence", desc: "Look up live metadata for public GitHub repositories.", cta: "Look up a repo" },
 ]
 
 export default function Dashboard() {
@@ -24,11 +24,11 @@ export default function Dashboard() {
   }, [])
 
   return (
-    <AppShell title="Dashboard" subtitle="AI-powered developer collaboration workspace.">
+    <AppShell title="Dashboard" subtitle="Developer collaboration workspace with deterministic agent tools.">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
         <Stat label="Backend API" value={health === "online" ? "Live" : health === "offline" ? "Down" : "…"} hint={API_HOST} />
-        <Stat label="AI models" value="25+" hint="Gemini free tier" />
-        <Stat label="AI agents" value="7" hint="Code review, debug, QA, docs, planning, eval, repo" />
+        <Stat label="Agent endpoints" value="2 live" hint="Rule-based code review + evaluation" />
+        <Stat label="LLM integration" value="Planned" hint="Separate milestone" />
         <Stat label="Auth" value="JWT" hint="Role-based access" />
       </div>
 

@@ -10,7 +10,7 @@ import threading
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -88,10 +88,28 @@ def get_session_factory() -> sessionmaker[Session]:
 
 
 @contextmanager
-def session_scope() -> Iterator[Session]:
-    """Transactional session: commit on success, roll back on error."""
+def session_scope(
+    *, user_id: int | None = None, auth_username: str | None = None
+) -> Iterator[Session]:
+    """Transactional session: commit on success, roll back on error.
+
+    On PostgreSQL the Row-Level Security identity is set transaction-locally
+    with ``set_config(..., true)`` so pooled connections never retain another
+    request's identity after commit/rollback.
+    """
     session = get_session_factory()()
     try:
+        if session.get_bind().dialect.name == "postgresql":
+            session.execute(
+                text(
+                    "SELECT set_config('app.current_user_id', :user_id, true), "
+                    "set_config('app.auth_username', :auth_username, true)"
+                ),
+                {
+                    "user_id": str(user_id) if user_id is not None else "",
+                    "auth_username": auth_username or "",
+                },
+            )
         yield session
         session.commit()
     except Exception:

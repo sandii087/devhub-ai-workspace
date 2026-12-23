@@ -96,6 +96,7 @@ class AgentRun(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
+    owner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
     project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id"), index=True)
     agent_type: Mapped[str] = mapped_column(String(50), nullable=False, server_default="general")
     status: Mapped[str] = mapped_column(String(32), nullable=False, server_default="pending", index=True)
@@ -110,6 +111,7 @@ class Evaluation(TimestampMixin, Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
+    owner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
     prompt: Mapped[str | None] = mapped_column(Text)
     expected_output: Mapped[str | None] = mapped_column(Text)
     actual_output: Mapped[str | None] = mapped_column(Text)
@@ -124,6 +126,7 @@ class GithubRepo(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
+    owner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
     full_name: Mapped[str | None] = mapped_column(String(300), unique=True)
     description: Mapped[str | None] = mapped_column(Text)
     private: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())

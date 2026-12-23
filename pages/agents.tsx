@@ -1,18 +1,21 @@
 import { AppShell, Card } from "../components/layout/AppShell"
 
 const AGENTS = [
-  { name: "Code Review", desc: "Flags bugs, style issues and risky patterns in diffs.", live: true, endpoint: "POST /api/agents/code-review/" },
-  { name: "Debugging", desc: "Identifies root causes from stack traces and failing tests.", live: false },
-  { name: "Testing & QA", desc: "Generates test cases and edge-case checklists.", live: false },
-  { name: "Documentation", desc: "Writes function docs and README sections.", live: false },
-  { name: "Project Planning", desc: "Breaks epics into tasks and milestones.", live: false },
-  { name: "AI Evaluation", desc: "Scores agent outputs with pass/fail/needs-review verdicts.", live: true, endpoint: "POST /api/evaluations/" },
-  { name: "Repository Analysis", desc: "Summarizes public repositories and pull requests.", live: false },
+  { name: "Code Review", desc: "Deterministic static checks for common bugs, style issues and risky patterns.", live: true, endpoint: "POST /api/agents/code-review/" },
+  { name: "Debugging", desc: "Scaffold that patterns-matches stack traces and failing tests in code.", live: false },
+  { name: "Testing & QA", desc: "Scaffold that generates test-case and edge-case checklists in code.", live: false },
+  { name: "Documentation", desc: "Scaffold that extracts function docs in code.", live: false },
+  { name: "Project Planning", desc: "Scaffold that breaks goals into tasks and milestones in code.", live: false },
+  { name: "AI Evaluation", desc: "Heuristic (non-LLM) scoring with pass/fail/needs-review verdicts.", live: true, endpoint: "POST /api/evaluations/" },
+  { name: "Repository Analysis", desc: "Scaffold for local repository metadata extraction in code.", live: false },
 ]
 
 export default function AgentsPage() {
   return (
-    <AppShell title="AI Agents" subtitle="Seven specialized agents. 'Live' means the deployed backend exposes it.">
+    <AppShell
+      title="Agent Tools"
+      subtitle="Live endpoints are deterministic, rule-based implementations. No LLM provider is configured yet; LLM-backed agents are a separate milestone."
+    >
       <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-4">
         {AGENTS.map((a) => (
           <Card key={a.name} className="flex flex-col">

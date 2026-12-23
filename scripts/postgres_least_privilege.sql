@@ -40,6 +40,7 @@ DECLARE
         'github_repos'
     ];
     missing text[];
+    unprotected text[];
 BEGIN
     IF to_regclass('public.organizations') IS NOT NULL THEN
         RAISE EXCEPTION
@@ -54,6 +55,25 @@ BEGIN
         RAISE EXCEPTION
             'Target schema is not migrated; run alembic upgrade head first. Missing: %',
             array_to_string(missing, ', ');
+    END IF;
+
+    IF to_regprocedure('public.current_app_user_id()') IS NULL
+       OR to_regprocedure('public.current_app_username()') IS NULL THEN
+        RAISE EXCEPTION
+            'Target schema is missing RLS helper functions; run alembic upgrade head first';
+    END IF;
+
+    SELECT array_agg(c.relname) INTO unprotected
+    FROM pg_class c
+    WHERE c.relnamespace = 'public'::regnamespace
+      AND c.relkind = 'r'
+      AND c.relname = ANY(required)
+      AND (NOT c.relrowsecurity OR NOT c.relforcerowsecurity);
+
+    IF unprotected IS NOT NULL THEN
+        RAISE EXCEPTION
+            'Row-level security is not enabled and forced on: %; run alembic upgrade head first',
+            array_to_string(unprotected, ', ');
     END IF;
 END
 $$;
@@ -114,6 +134,8 @@ GRANT USAGE ON SCHEMA public TO :"app_role";
 -- Current application tables: DML only.  No TRUNCATE, REFERENCES, TRIGGER,
 -- DDL, or access to alembic_version.  Future migrations must explicitly grant
 -- access if they add tables; access is intentionally not auto-granted.
+-- users has column-level UPDATE only on password_hash so the runtime role
+-- cannot promote accounts or rewrite ownership fields even if compromised.
 REVOKE ALL ON TABLE
     public.users,
     public.workspaces,
@@ -123,9 +145,11 @@ REVOKE ALL ON TABLE
     public.evaluations,
     public.github_repos
 FROM :"app_role";
+REVOKE UPDATE (password_hash) ON TABLE public.users FROM :"app_role";
 
+GRANT SELECT, INSERT, DELETE ON TABLE public.users TO :"app_role";
+GRANT UPDATE (password_hash) ON TABLE public.users TO :"app_role";
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
-    public.users,
     public.workspaces,
     public.projects,
     public.tasks,
@@ -133,6 +157,13 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     public.evaluations,
     public.github_repos
 TO :"app_role";
+
+-- RLS helper functions are owned by the migration role and must only be
+-- executable by the runtime role (and owner/administrator roles).
+REVOKE ALL ON FUNCTION public.current_app_user_id() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.current_app_username() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.current_app_user_id() TO :"app_role";
+GRANT EXECUTE ON FUNCTION public.current_app_username() TO :"app_role";
 
 -- Sequences: USAGE and SELECT for nextval/currval.  No UPDATE, which is what
 -- setval() requires; imports and sequence resets use the owner/migration role.

@@ -100,6 +100,16 @@ def database_url(postgres_server: str):
             connection.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
 
 
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter():
+    """Keep per-minute in-memory rate-limit buckets isolated between tests."""
+    from devhub.rate_limit import rate_limiter
+
+    rate_limiter.reset()
+    yield
+    rate_limiter.reset()
+
+
 @pytest.fixture()
 def client(database_url: str):
     from fastapi.testclient import TestClient

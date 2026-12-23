@@ -10,7 +10,11 @@ const SAMPLE = `def divide(a, b):
 
 export default function AIChatPage() {
   const [messages, setMessages] = useState<Msg[]>([
-    { role: "assistant", content: "Paste code and I'll review it with the DevHub code-review agent (live backend on Render)." },
+    {
+      role: "assistant",
+      content:
+        "Paste code to run the deterministic, rule-based DevHub code-review agent. Sign in first to authorize the API call.",
+    },
   ])
   const [input, setInput] = useState(SAMPLE)
   const [busy, setBusy] = useState(false)
@@ -47,7 +51,7 @@ export default function AIChatPage() {
   }
 
   return (
-    <AppShell title="AI Assistant" subtitle="Code review via the live DevHub agent API on Render.">
+    <AppShell title="Code Review Assistant" subtitle="Rule-based static code review via the DevHub agent API. This is not an LLM chat.">
       <Card className="flex flex-col h-[70vh]">
         <div ref={scroller} className="flex-1 overflow-y-auto space-y-4 pr-2">
           {messages.map((m, i) => (

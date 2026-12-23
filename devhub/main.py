@@ -2,27 +2,36 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from contextlib import asynccontextmanager
-from typing import Optional
+from typing import Literal, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, Path, Query, status
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
-from .auth import get_current_user
+from .auth import require_authenticated_user, require_permission
 from .auth_routes import router as auth_router
 from .config import get_settings
 from .database import (
     create_evaluation,
     create_workspace,
+    get_evaluations,
+    get_workspace,
     get_workspaces,
     init_db,
 )
 from .db import get_engine
+from .rate_limit import rate_limited
+from .schemas import CodeReviewRequest, EvaluationRequest, WorkspaceRequest
 
-# Fail closed in production when DATABASE_URL/SECRET_KEY are missing.
+logger = logging.getLogger("devhub")
+
+# Fail closed in production when DATABASE_URL/SECRET_KEY/CORS/TLS are missing
+# or insecure.
 settings = get_settings()
 
 
@@ -49,6 +58,16 @@ app.add_middleware(
 )
 
 
+@app.exception_handler(SQLAlchemyError)
+async def sqlalchemy_exception_handler(_request, exc: SQLAlchemyError) -> JSONResponse:
+    # Never expose SQL statements, parameters, hostnames or driver details.
+    logger.error("Database operation failed: %s", type(exc).__name__)
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={"detail": "Internal server error"},
+    )
+
+
 @app.get("/")
 def root():
     return {"message": "DevHub AI API", "version": "2.0.0"}
@@ -65,40 +84,20 @@ def readiness():
         with get_engine().connect() as connection:
             connection.execute(text("SELECT 1"))
     except Exception as exc:  # pragma: no cover - exercised with a broken engine
+        logger.error("Database readiness check failed: %s", type(exc).__name__)
         raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"database unavailable: {exc}"
-        ) from exc
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service unavailable",
+        ) from None
     return {"status": "ok", "database": "ok"}
-
-
-class CodeReviewRequest(BaseModel):
-    code: str
-    language: str = "python"
-
-
-class EvaluationRequest(BaseModel):
-    agent_name: str = "code-review"
-    output: str = ""
-    prompt: Optional[str] = None
-
-
-class WorkspaceRequest(BaseModel):
-    name: str
-    description: Optional[str] = ""
-    is_private: bool = True
 
 
 @app.post("/api/workspaces/")
 async def create_workspace_endpoint(
-    payload: WorkspaceRequest, current_user: Optional[dict] = Depends(get_current_user)
+    payload: WorkspaceRequest,
+    current_user: dict = Depends(require_authenticated_user),
 ):
     """Create a workspace owned by the authenticated user."""
-    if current_user is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication required",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
     return create_workspace(
         name=payload.name,
         description=payload.description or "",
@@ -108,36 +107,59 @@ async def create_workspace_endpoint(
 
 
 @app.get("/api/workspaces/")
-async def list_workspaces_endpoint(current_user: Optional[dict] = Depends(get_current_user)):
-    if current_user is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication required",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+async def list_workspaces_endpoint(
+    current_user: dict = Depends(require_authenticated_user),
+):
     return get_workspaces(current_user["id"])
 
 
+@app.get("/api/workspaces/{workspace_id}")
+async def get_workspace_endpoint(
+    workspace_id: int = Path(ge=1),
+    current_user: dict = Depends(require_authenticated_user),
+):
+    workspace = get_workspace(workspace_id, user_id=current_user["id"])
+    if workspace is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workspace not found",
+        )
+    return workspace
+
+
 @app.post("/api/agents/code-review/")
-async def code_review_endpoint(payload: CodeReviewRequest):
-    """Run the code review agent on the submitted code."""
+async def code_review_endpoint(
+    payload: CodeReviewRequest,
+    current_user: dict = Depends(
+        rate_limited("code-review", "code_review_rate_limit_per_minute")
+    ),
+):
+    """Run the deterministic code review agent on the submitted code."""
     from .agents import CodeReviewAgent
 
     agent = CodeReviewAgent("code-review", "code_review")
     output = agent.execute(payload.code, language=payload.language)
-    return {"agent": "code-review", "output": output}
+    return {"agent": "code-review", "owner_id": current_user["id"], "output": output}
 
 
 @app.post("/api/evaluations/")
-async def create_evaluation_endpoint(payload: EvaluationRequest):
-    """Evaluate an agent output and persist the verdict."""
+async def create_evaluation_endpoint(
+    payload: EvaluationRequest,
+    current_user: dict = Depends(
+        rate_limited("evaluation", "evaluation_rate_limit_per_minute")
+    ),
+):
+    """Evaluate an agent output and persist a user-owned verdict."""
     from .agents import AIEvaluationAgent
 
     agent = AIEvaluationAgent("evaluation", "evaluation")
-    prompt = payload.prompt or f"Output produced by the {payload.agent_name} agent for review."
+    prompt = (
+        payload.prompt
+        or f"Output produced by the {payload.agent_name} agent for review."
+    )
     result = agent.execute(prompt=prompt, generated_output=payload.output)
 
-    create_evaluation(
+    record = create_evaluation(
         name=f"{payload.agent_name} evaluation",
         prompt=prompt,
         expected_output="",
@@ -145,6 +167,26 @@ async def create_evaluation_endpoint(payload: EvaluationRequest):
         verdict=result.get("verdict", "needs_review"),
         evidence=str(result.get("evidence", [])),
         agent_name=payload.agent_name,
+        owner_id=current_user["id"],
     )
 
-    return {"agent_name": payload.agent_name, **result}
+    return {
+        "id": record["id"],
+        "owner_id": record["owner_id"],
+        "agent_name": payload.agent_name,
+        **result,
+    }
+
+
+@app.get("/api/evaluations/")
+async def list_evaluations_endpoint(
+    agent_name: Optional[str] = Query(default=None, max_length=100),
+    verdict: Optional[Literal["pass", "fail", "needs_review"]] = Query(default=None),
+    current_user: dict = Depends(require_permission("use_ai_assistant")),
+):
+    """List only the authenticated user's own evaluation records."""
+    return get_evaluations(
+        agent_name=agent_name,
+        verdict=verdict,
+        user_id=current_user["id"],
+    )

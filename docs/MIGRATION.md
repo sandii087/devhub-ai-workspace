@@ -106,6 +106,12 @@ the application back at SQLite in production.
   reports the missing id.
 - The importer targets the current seven-table schema. It is not compatible
   with the legacy 22-table `0004_profile` schema and refuses it explicitly.
+- SQLite has no `owner_id` column for `agent_runs`, `evaluations` or
+  `github_repos`. Imported rows therefore get `owner_id IS NULL` and are
+  deliberately invisible to the runtime role under the forced RLS policies from
+  `0002_security_hardening`. A contingency import would need an approved
+  owner-side backfill before those rows are visible to users; the production
+  clean start has zero rows and is unaffected.
 - Local SQLite files audited in this workspace contain only synthetic test
   rows; do not treat them as the authoritative production source. See
   [READINESS_REPORT.md](READINESS_REPORT.md). The importer has not been run

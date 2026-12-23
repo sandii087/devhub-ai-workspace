@@ -1,4 +1,4 @@
-# PostgreSQL security: least-privilege role and RLS evaluation
+# PostgreSQL security: least-privilege role and row-level security
 
 ## Two credentials
 
@@ -16,11 +16,33 @@ Alembic and the importer with the owner credential, for example using
 `alembic -x dburl="$MIGRATION_DATABASE_URL" upgrade head` and
 `python scripts/migrate_sqlite_to_postgres.py --database-url "$MIGRATION_DATABASE_URL" ...`.
 
+## Required migration
+
+Revision **`0002_security_hardening`** adds nullable indexed `owner_id` foreign
+keys to `agent_runs`, `evaluations` and `github_repos`, creates the RLS helper
+functions, enables **and forces** row-level security on all seven application
+tables, and installs per-table ownership policies. The least-privilege script
+refuses to run until the database is at that migration (it verifies the helper
+functions exist and every application table has `relrowsecurity` and
+`relforcerowsecurity` set).
+
+```bash
+# Owner/migration credential only:
+alembic -x dburl="$MIGRATION_DATABASE_URL" upgrade head
+alembic -x dburl="$MIGRATION_DATABASE_URL" current   # expect 0002_security_hardening
+```
+
+Rows created before `0002_security_hardening` have `owner_id IS NULL` on those
+three tables. The runtime role deliberately cannot see them under RLS; the
+production clean-start target has zero rows, so this only affects pre-hardening
+synthetic staging rows. Any future backfill must be an explicit owner/migration
+operation, not a runtime request.
+
 ## Provisioning the runtime role
 
 The idempotent script is [`scripts/postgres_least_privilege.sql`](../scripts/postgres_least_privilege.sql).
 It refuses the legacy 22-table schema and any database that has not been
-migrated to the seven current application tables.
+migrated to the hardened seven-table schema.
 
 ```bash
 # Use a plain postgresql:// owner/migration URL: psql needs libpq scheme and
@@ -51,8 +73,9 @@ roles once and verifies existing role attributes, refusing privileged or
 unexpected roles rather than rewriting them implicitly. The password is
 deliberately not stored in the SQL file.
 
-After a future migration adds a table, grant only the required privileges
-explicitly; the script does not configure automatic default privileges.
+After a future migration adds a table, grant only the required privileges and
+write RLS policies explicitly; the script does not configure automatic default
+privileges.
 
 ### Privilege matrix
 
@@ -60,7 +83,9 @@ explicitly; the script does not configure automatic default privileges.
 |---|---|---|
 | Database | `CONNECT` | `CREATE`/`TEMP` grants to the role are revoked; `PUBLIC` defaults are unchanged. |
 | Schema `public` | `USAGE` | No `CREATE` for the role or `PUBLIC`; the role cannot create objects. |
-| `users`, `workspaces`, `projects`, `tasks`, `agent_runs`, `evaluations`, `github_repos` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` | No `TRUNCATE`, `REFERENCES`, `TRIGGER`, or DDL. |
+| `users` | `SELECT`, `INSERT`, `DELETE`, `UPDATE (password_hash)` | Column-level UPDATE only, so the role cannot promote accounts, change `role`/`disabled`/`is_active`, or rewrite ownership fields. |
+| `workspaces`, `projects`, `tasks`, `agent_runs`, `evaluations`, `github_repos` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` | No `TRUNCATE`, `REFERENCES`, `TRIGGER`, or DDL. |
+| RLS helper functions `current_app_user_id()`, `current_app_username()` | `EXECUTE` | `EXECUTE` is revoked from `PUBLIC`; owned by the migration role, `SET search_path = pg_catalog`. |
 | Sequences in `public` | `USAGE`, `SELECT` | Allows `nextval`/`currval`, not `setval` (which needs `UPDATE`). |
 | `alembic_version` | none | Migrations are an owner/migration-role operation. |
 | Role attributes | `LOGIN NOINHERIT`, `NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS` | Validated locally by `tests/integration/test_least_privilege_role.py` and verified on Neon staging as `devhub_app_staging`. |
@@ -70,6 +95,62 @@ connection reads the seven app tables, while `SELECT alembic_version`,
 `CREATE TABLE`, `ALTER TABLE`, `TRUNCATE`, `setval`, and `CREATE ROLE` all fail
 with SQLSTATE `42501`. The production target `neondb` remains empty and has no
 `devhub_app_staging` table privileges.
+
+## Row-level security (RLS)
+
+RLS is **enabled and forced** on all seven application tables by migration
+`0002_security_hardening`. Application-level ownership checks remain in place
+as defense in depth; RLS enforces the database-side backstop.
+
+### Request identity
+
+`session_scope()` sets two transaction-local settings on every PostgreSQL
+session before any query:
+
+```sql
+SELECT set_config('app.current_user_id', '<id-or-empty>', true),
+       set_config('app.auth_username', '<username-or-empty>', true);
+```
+
+`true` means transaction-local, so pooled connections never retain another
+request's identity after commit or rollback. Registration and login set
+`auth_username` through the `auth_username=` argument; authenticated data
+access sets `user_id=`. With no identity set, policies deny by default (reads
+return no rows and writes fail).
+
+### Policies
+
+| Table | Policy behavior |
+|---|---|
+| `users` | SELECT visible only for `id = current_app_user_id()` or the login/registration `username = current_app_username()`. INSERT allowed only for the matching `auth_username`, `role = 'viewer'`, active and not disabled. UPDATE restricted to self/login identity; the runtime role's column grant additionally limits writes to `password_hash`. DELETE only self. |
+| `workspaces` | Owner has full access; public workspaces (`is_private = false`) are readable only when an authenticated identity is set in the transaction. |
+| `projects` | Visible to project owner, workspace owner, or when both the project and its workspace (if any) are public and an authenticated identity is present. Writes require project or workspace ownership. |
+| `tasks` | Visibility follows the parent project; projectless tasks require owner/assignee identity. Writes require task owner or project/workspace ownership, and inserts require the target project be writable. |
+| `agent_runs` | Owned rows visible/readable by owner, plus rows readable through a visible project. Inserts require a matching owner and writable project (if any). |
+| `evaluations` | Strict per-user ownership: SELECT/INSERT/UPDATE/DELETE require `current_app_user_id()` and `owner_id = current_app_user_id()`. Legacy rows with `owner_id IS NULL` are invisible to the runtime role. |
+| `github_repos` | Owned rows visible by owner, plus rows readable through a visible project; inserts require matching owner and writable project (if any). |
+
+### Limitations and operational notes
+
+- `FORCE ROW LEVEL SECURITY` applies to table owners, but the Neon owner role
+  has `BYPASSRLS` so migrations, backups and (if ever approved) imports can
+  administer all rows. The runtime role has `NOBYPASSRLS` and is not the table
+  owner, so RLS applies to every runtime query.
+- Ownership is per-user; there is no workspace membership or organization
+  tenant model. Shared access is limited to public workspaces/projects.
+- The runtime role can read `users` rows through the self/login policies (and
+  `password_hash` is needed for login verification). Password hashes are
+  scrypt; legacy PBKDF2 hashes upgrade on successful login.
+- RLS does not replace application authorization, strict request validation,
+  JWT secret validation, or rate limiting. Rate limiting is in-process (sized
+  for the single free-tier instance); move to a shared store before scaling
+  horizontally.
+- Never expose SQL errors to clients: database exceptions are logged by class
+  name and returned as a generic `500 {"detail": "Internal server error"}`.
+
+Regression coverage lives in `tests/integration/test_rls.py`,
+`tests/integration/test_least_privilege_role.py` and
+`tests/integration/test_api.py`.
 
 ## Credential handling and rotation
 
@@ -90,42 +171,11 @@ with SQLSTATE `42501`. The production target `neondb` remains empty and has no
 - Rotate any credential that may have been echoed into session output and
   re-verify connectivity through a redacting check.
 
-## Row-Level Security (RLS) evaluation
+## Production secret containment
 
-**Decision: do not enable RLS on the current schema.** Least privilege and the
-application authorization layer remain the controls. RLS is not claimed as
-implemented, and all seven tables currently have `relrowsecurity = false` and
-`relforcerowsecurity = false` on both the validation target and the isolated
-staging database.
-
-Why RLS is not a safe drop-in with the current seven-table model:
-
-| Table | Current ownership/visibility | Gap for RLS |
-|---|---|---|
-| `users` | Global accounts, role column, password hashes | Authentication must read a user before a user context exists; there is no tenant/membership model. |
-| `workspaces` | Nullable `owner_id`, `is_private`; public workspaces are readable by any user | Ownership can be `NULL`; public-read vs owner-write needs explicit policy rules; no membership table. |
-| `projects` | Nullable `workspace_id` and `owner_id`, `is_private` | Visibility depends on a workspace join and public flags; nullable ownership complicates predicates. |
-| `tasks` | Nullable `project_id`, `owner_id`, `assignee_id` | Multiple access paths (project/workspace owner, public workspace, owner, assignee) must all be encoded consistently. |
-| `agent_runs` | Nullable `project_id` only | No direct user/owner column; service/background work has no authenticated user context. |
-| `evaluations` | Nullable `run_id` only | No owner, workspace, or project column; rows without a run cannot be attributed; the current `/api/evaluations/` endpoint is unauthenticated. |
-| `github_repos` | Nullable `project_id` only; global unique `full_name`/`html_url` | No direct ownership; global uniqueness conflicts with per-tenant isolation. |
-
-Operational gaps:
-
-- The app uses one shared runtime role and a connection pool. RLS policies need
-  a per-request identity (for example, transaction-local `SET LOCAL app.user_id`)
-  set in the same transaction as the queries. Using session-level `SET` would
-  leak identity across pooled connections, and the current `session_scope()`
-  has no request identity hook.
-- Table owners bypass RLS unless `FORCE ROW LEVEL SECURITY` is enabled; the
-  runtime role is a non-owner with `NOBYPASSRLS`, but policies still need a
-  trusted context source.
-- Some endpoints are public or run agents without a current user, which has no
-  meaningful row identity to enforce.
-
-Before enabling RLS in the future, complete a separate design that adds
-workspace memberships or tenant columns, makes ownership non-null where
-required, authenticates all data-mutating endpoints, sets request identity
-transaction-locally, creates `FORCE` policies with bypass-free runtime role,
-and adds cross-user integration tests. Until then, keep RLS disabled and rely
-on the existing application isolation tests plus this least-privilege role.
+The existing production Render service on `main` predates fail-closed settings
+and does not have `ENVIRONMENT`/`SECRET_KEY` configured. The current production
+code path must be treated as using the legacy default JWT secret. Immediate
+containment (pausing the old service or injecting a strong secret) and the
+production cutover require separate explicit approval; see
+[READINESS_REPORT.md](READINESS_REPORT.md).

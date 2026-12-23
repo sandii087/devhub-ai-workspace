@@ -45,7 +45,7 @@ export default function EvaluationPage() {
   }
 
   return (
-    <AppShell title="Evaluation Lab" subtitle="Submit agent output for scoring. Uses the deployed evaluations endpoint.">
+    <AppShell title="Evaluation Lab" subtitle="Score submitted output with deterministic heuristics and record the verdict. No LLM judge is configured yet.">
       <div className="grid lg:grid-cols-2 gap-6">
         <Card>
           <h2 className="font-semibold mb-3">New evaluation</h2>

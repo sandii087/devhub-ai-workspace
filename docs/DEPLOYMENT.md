@@ -9,17 +9,19 @@ fallback.
 | Variable | Production / staging | Notes |
 |---|---|---|
 | `DATABASE_URL` | **required** | Runtime URL using the least-privilege runtime role (`devhub_app` production, `devhub_app_staging` staging; `postgresql+psycopg://...` or plain `postgresql://`, normalized automatically). |
-| `SECRET_KEY` | **required** | Long random value; the built-in default is rejected in production/staging. |
-| `ENVIRONMENT` | **required** | `production` or `staging`. Both fail closed. |
+| `SECRET_KEY` | **required** | Random value of at least 32 bytes with at least 8 distinct characters; default/weak values are rejected in production/staging. Generate with `openssl rand -hex 32`. |
+| `ENVIRONMENT` | **required** | `production` or `staging`. Both fail closed. If hosted on Render/Fly and unset, the app assumes `production` and fails closed rather than using development defaults. |
 | `PBKDF2_SALT` | until all users upgrade | Must match the salt used by old SQLite hashes (`devhub-salt` unless changed). Keep it stable. |
-| `DB_SSL_MODE` | recommended | `require`, `verify-ca` or `verify-full`. A remote host defaults to `require` in production/staging. |
+| `DB_SSL_MODE` | required/recommended | `require`, `verify-ca` or `verify-full`; insecure modes are rejected in production/staging. A remote host defaults to `require` when unset. |
 | `DB_SSL_ROOT_CERT` | for `verify-*` | Path to the CA bundle. |
+| `CORS_ORIGINS` | **required** | Explicit comma-separated allow-list with no wildcards. Production requires HTTPS and rejects localhost; staging requires HTTPS except localhost for manual local testing. |
+| `LOGIN_RATE_LIMIT_PER_MINUTE`, `REGISTER_RATE_LIMIT_PER_MINUTE`, `CODE_REVIEW_RATE_LIMIT_PER_MINUTE`, `EVALUATION_RATE_LIMIT_PER_MINUTE`, `RATE_LIMIT_WINDOW_SECONDS` | optional | Defaults: 10, 10, 20, 20, 60. In-process sliding window; sized for the single free-tier instance. |
 | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_TIMEOUT`, `DB_POOL_RECYCLE` | optional | Defaults: 5, 10, 30, 1800. |
-| `CORS_ORIGINS` | optional | Comma-separated; defaults to the Vercel/local origins. |
 | `DEVHUB_DB_PATH` | development only | SQLite fallback when `DATABASE_URL` is unset outside production/staging. |
 
 The process **fails closed**: in production and staging it refuses to start
-without `DATABASE_URL`, with a SQLite URL, or with the default `SECRET_KEY`.
+without `DATABASE_URL`, with a SQLite URL, with the default/weak `SECRET_KEY`,
+without explicit `CORS_ORIGINS`, or with insecure remote TLS settings.
 
 Use separate credentials: the runtime web service gets only `devhub_app`
 (production) or `devhub_app_staging` (staging); the database owner/migration
@@ -44,16 +46,22 @@ a developer database.
 
 ## Migrations
 
+The chain is `0001_current_app` → `0002_security_hardening`. `0002` adds
+nullable indexed `owner_id` columns to `agent_runs`, `evaluations` and
+`github_repos`, creates RLS helper functions, enables and forces RLS on all
+seven application tables, and installs ownership policies.
+
 ```bash
 # Apply all migrations with the owner/migration URL (never the app role)
 alembic -x dburl="$MIGRATION_DATABASE_URL" upgrade head
 
-# Inspect
+# Inspect (expect 0002_security_hardening)
 alembic -x dburl="$MIGRATION_DATABASE_URL" current
 alembic -x dburl="$MIGRATION_DATABASE_URL" history
 alembic -x dburl="$MIGRATION_DATABASE_URL" check
 
-# Roll back the initial migration (development/test only; drops seven tables)
+# Roll back one revision / all migrations (development/test only)
+alembic -x dburl="$TEST_DATABASE_URL" downgrade 0001_current_app
 alembic -x dburl="$TEST_DATABASE_URL" downgrade base
 ```
 
@@ -64,9 +72,9 @@ alembic -x dburl="$TEST_DATABASE_URL" downgrade base
 After migrations, provision/refresh the runtime role with
 `scripts/postgres_least_privilege.sql`, passing `-v app_role=devhub_app` for
 production or `-v app_role=devhub_app_staging` for staging, and set its password
-interactively; see [POSTGRES_SECURITY.md](POSTGRES_SECURITY.md) and
-[STAGING.md](STAGING.md). RLS is deliberately not enabled on the current
-schema.
+interactively. The script verifies `0002` helper functions and forced RLS on
+every application table before applying grants. See
+[POSTGRES_SECURITY.md](POSTGRES_SECURITY.md) and [STAGING.md](STAGING.md).
 
 ## Data import from SQLite
 
@@ -76,38 +84,55 @@ The importer in [MIGRATION.md](MIGRATION.md) remains a tested
 contingency/development tool; using it against production requires changing
 that decision with separate approval. Always dry-run first with the
 owner/migration credential (the importer calls `setval`, which the runtime role
-cannot do).
+cannot do). Imported rows predate `0002` owner columns and remain invisible to
+the runtime role under RLS.
 
 ## Backend deployment (Render)
 
-Production:
-- Build: `pip install -e .`
+Production (existing service; **changes require separate approval**):
+- Build: `pip install -e .` (the existing production service is still on the
+  legacy `poetry install --no-root` command with no lockfile; switch only as
+  part of the approved cutover).
 - Start: `uvicorn main:app --host 0.0.0.0 --port $PORT`
-- Set runtime environment variables in the service dashboard (never in git).
-- Run migrations and role provisioning as a separate release/operator step with
-  the owner/migration credential; do not expose that credential to the runtime
+- Runtime: `PYTHON_VERSION=3.12.8`; `/health/ready` is the health check path
+  (the existing production service has no health check path configured yet).
+- Environment variable **names** required before deploying the hardened code:
+  `ENVIRONMENT=production`, `DATABASE_URL` (runtime role only),
+  `DB_SSL_MODE=require` (or `verify-full` with CA), `CORS_ORIGINS` (explicit
+  HTTPS origin list, no localhost), strong `SECRET_KEY`, preserved
+  `PBKDF2_SALT`. Optional rate-limit overrides as listed above.
+- Migrations and role provisioning are a separate operator release step with
+  the owner/migration credential; never place that credential in the runtime
   service or rely on it at request time.
-- Health checks: `/health` (liveness) and `/health/ready` (database readiness).
+- Health checks: `/health` (liveness) and `/health/ready` (database readiness,
+  sanitized `503` on failure).
+- **Auto-deploy hazard:** the production Render service is still connected to
+  `main` with `autoDeploy: yes`. Merging PR #1 before configuring production
+  env/health/build would deploy the hardened code to production, which now
+  fails closed without `ENVIRONMENT`/strong `SECRET_KEY`/explicit
+  `CORS_ORIGINS` (and still points at the old Supabase URL). Disable autoDeploy
+  or complete the approved cutover sequence before any merge.
 
 Staging:
 - Use the staging-only [`render.yaml`](../render.yaml) Blueprint and
   [STAGING.md](STAGING.md). It defines a separate `devhub-ai-staging` free-plan
-  service in Ohio with no persistent disk, and does not modify production
-  environment variables.
+  service in Ohio with no persistent disk, `autoDeploy: false`,
+  `healthCheckPath: /health/ready`, `PYTHON_VERSION=3.12.8`, and does not
+  modify production environment variables.
 - **Deployed staging:** `https://devhub-ai-staging.onrender.com` (service
-  `srv-dcm2ip61egvs73dmik80`, Live commit `62cb0c09`, deploy
-  `dep-dcm2ipm1egvs73dmilu0`, free plan, Ohio, no disk, `autoDeploy: no`) uses
+  `srv-dcm2ip61egvs73dmik80`, free plan, Ohio, no disk, `autoDeploy: no`) uses
   only the restricted `devhub_app_staging`/`devhub_staging` runtime URL.
 - **Deployed staging frontend:** `https://devhub-ai-staging.vercel.app`
   (separate project `devhub-ai-staging`, Next.js, CLI-deployed, not
   Git-connected) with `NEXT_PUBLIC_API_URL` pointing at the staging backend.
-- Hosted synthetic E2E (12 base steps plus extended auth/authorization/
-  multi-user isolation/AI/CORS/persistence/frontend checks) passed against the
-  hosted staging URLs. Production Render services and the production Vercel
-  project were not modified.
 - Synthetic E2E verifier: `python3 scripts/verify_staging_e2e.py --base-url ...
-  --origin ...`; it refuses the production host by default. See
+  --origin ...`; it refuses the production host by default. It covers
+  unauthenticated AI endpoint `401`s, request validation `422`s, duplicate
+  registration/wrong password negatives, multi-user ownership isolation,
+  login rate limiting `429`, and only prints sanitized summaries. See
   [STAGING.md](STAGING.md) for hosted commands and CA-bundle notes.
+- Current hosted verification results are recorded in
+  [STAGING.md](STAGING.md) and [READINESS_REPORT.md](READINESS_REPORT.md).
 
 ## Frontend deployment (Vercel)
 
@@ -116,6 +141,8 @@ Staging:
   lint: `npm run lint`.
 - Staging setup is documented in [STAGING.md](STAGING.md); use a separate
   staging project/preview environment without editing production variables.
+- Frontend copy describes the actual deterministic agent endpoints; it must
+  not claim Gemini/LLM models or RAG while those are not integrated.
 
 ## Backups and restore
 
@@ -149,9 +176,12 @@ Use the detailed [CUTOVER_RUNBOOK.md](CUTOVER_RUNBOOK.md):
 2. Take a dump of any new target state for reconciliation.
 3. Restore the pre-change PostgreSQL backup (`pg_restore`) or switch to the
    pre-change Neon branch, then re-apply the runtime role grants.
-4. Redeploy the previous application revision. Do not run
-   `alembic downgrade base` in production unless explicitly approved and data
-   is confirmed disposable.
+4. Redeploy the previous application revision. **Do not simply roll the app
+   back to pre-`0002` code while forced RLS remains enabled:** old code does not
+   set `app.current_user_id`, so it would see no rows. Restore the pre-`0002`
+   database/branch first (or, only with approval and confirmed disposable data,
+   run the owner-side downgrade `alembic ... downgrade 0001_current_app`), then
+   roll back the app.
 5. Keep the SQLite source and legacy resources untouched until a separate
    approved decommission.
 
@@ -161,42 +191,54 @@ remain unmodified.
 ## Cutover checklist
 
 See [CUTOVER_RUNBOOK.md](CUTOVER_RUNBOOK.md) for commands and decision points.
-Clean-start items already completed locally/staging:
+Clean-start and hardening items completed locally/staging:
 
 - [x] Render Free plan/no persistent disk confirmed; clean-start approved.
 - [x] Local SQLite copies audited read-only as synthetic-only; not imported;
       hashes unchanged and no SQLite file deleted.
-- [x] Isolated staging Neon database `devhub_staging` migrated to
-      `0001_current_app`; `devhub_app_staging` least-privilege role provisioned
-      and denials verified (`42501`).
-- [x] Staging `.env.staging` verified as fail-closed config; local staging-mode
-      synthetic E2E passed all 12 steps; production target `neondb` stayed at
-      zero rows with no `devhub_app` role.
+- [x] Isolated staging Neon database `devhub_staging` migrated to hardened
+      schema `0002_security_hardening`; `devhub_app_staging` least-privilege
+      role provisioned and denials verified (`42501`).
+- [x] Fail-closed config: strong `SECRET_KEY`, explicit HTTPS `CORS_ORIGINS`,
+      remote TLS validation, hosted-platform detection without `ENVIRONMENT`.
+- [x] Auth required on code-review/evaluation/workspace endpoints; ownership
+      scoping for workspaces/projects/tasks/agent runs/evaluations/repos;
+      strict request validation; login/register/AI rate limits; sanitized 500s.
+- [x] Forced RLS migration `0002_security_hardening` with transaction-local
+      identity, column-level `users` update grant, and RLS/role/API regression
+      tests.
+- [x] Frontend copy corrected: no Gemini/25+ model/RAG/live-LLM claims; LLM
+      integration documented as a separate milestone.
+- [x] Staging `.env.staging` verified as fail-closed config; guarded synthetic
+      E2E extended with auth/validation/isolation/rate-limit checks.
 - [x] Dependencies audited (`npm audit` 0), backend/frontend tests, typecheck,
       lint and build passed.
 - [x] Secrets ignored/untracked and checked before commit/PR preparation.
-- [x] Feature branch pushed and draft PR #1 opened against `main` (not merged).
 - [x] Separate free-tier Render staging service `devhub-ai-staging` and
       separate Vercel staging project deployed; restricted staging runtime URL
-      configured; hosted 12-step E2E plus extended auth/authorization/
-      multi-user isolation/AI/CORS/persistence/frontend checks passed.
+      configured.
 - [x] Existing production Render services, production Vercel project, legacy
       Singapore database, Supabase, and local SQLite verified untouched.
 
 Remaining production steps (require separate explicit approval):
 
+- [ ] Immediate containment for the legacy production default JWT secret
+      (pause old service or inject a strong `SECRET_KEY`) and disable/control
+      Render autoDeploy before any merge.
 - [ ] Review and merge draft PR #1 if approved.
 - [ ] Production pre-cutover Neon backup/branch taken and restore-tested in
-      scratch.
+      scratch; `neondb` migrated from `0001_current_app` to
+      `0002_security_hardening` with owner credential.
 - [ ] Production `devhub_app` least-privilege role provisioned and password
       stored securely (owner credential kept out of Render).
-- [ ] Production Render env updated with runtime `DATABASE_URL`, fail-closed
-      `ENVIRONMENT=production`, TLS mode, `CORS_ORIGINS`, strong `SECRET_KEY`,
-      preserved `PBKDF2_SALT`.
+- [ ] Production Render build/health/env updated: `pip install -e .`, health
+      check `/health/ready`, `PYTHON_VERSION=3.12.8`, runtime `DATABASE_URL`,
+      `ENVIRONMENT=production`, `DB_SSL_MODE=require`, explicit HTTPS
+      `CORS_ORIGINS`, strong `SECRET_KEY`, preserved `PBKDF2_SALT`.
 - [ ] Approved revision deployed; `/health` and `/health/ready` verified with
       runtime role; approved production smoke checks passed.
-- [ ] Previous deployment revision and rollback path recorded; legacy
-      Singapore DB, Supabase, old Render resources and local SQLite preserved
-      untouched.
+- [ ] Previous deployment revision and rollback path recorded (including
+      pre-`0002` DB restore before any app rollback); legacy Singapore DB,
+      Supabase, old Render resources and local SQLite preserved untouched.
 - [ ] No paid resources purchased; no production data import/password reset/
       deletion/deploy occurred without separate approval.

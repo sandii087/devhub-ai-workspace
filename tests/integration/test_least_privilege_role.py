@@ -105,16 +105,30 @@ def test_least_privilege_role_grants_and_denials(database_url):
             "SELECT has_schema_privilege('devhub_app', 'public', 'CREATE')"
         ).fetchone()[0] is False
         for table in APP_TABLES:
+            expected = ("SELECT", "INSERT", "DELETE") if table == "users" else (
+                "SELECT",
+                "INSERT",
+                "UPDATE",
+                "DELETE",
+            )
             for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
                 assert admin.execute(
                     "SELECT has_table_privilege('devhub_app', %s, %s)",
                     (f"public.{table}", privilege),
-                ).fetchone()[0] is True
+                ).fetchone()[0] is (privilege in expected), (table, privilege)
             for privilege in ("TRUNCATE", "REFERENCES", "TRIGGER"):
                 assert admin.execute(
                     "SELECT has_table_privilege('devhub_app', %s, %s)",
                     (f"public.{table}", privilege),
                 ).fetchone()[0] is False
+        assert admin.execute(
+            "SELECT has_column_privilege('devhub_app', 'public.users', 'password_hash', 'UPDATE')"
+        ).fetchone()[0] is True
+        for column in ("role", "id", "username", "email", "is_active", "disabled"):
+            assert admin.execute(
+                "SELECT has_column_privilege('devhub_app', 'public.users', %s, 'UPDATE')",
+                (column,),
+            ).fetchone()[0] is False, column
         assert admin.execute(
             "SELECT has_table_privilege('devhub_app', 'public.alembic_version', 'SELECT')"
         ).fetchone()[0] is False
@@ -134,25 +148,65 @@ def test_least_privilege_role_grants_and_denials(database_url):
             (list(APP_TABLES),),
         ).fetchall()
         assert len(rls) == len(APP_TABLES)
-        assert all(enabled is False and forced is False for _, enabled, forced in rls)
+        assert all(enabled is True and forced is True for _, enabled, forced in rls)
+
+        for function in ("current_app_user_id", "current_app_username"):
+            assert admin.execute(
+                "SELECT has_function_privilege('devhub_app', %s, 'EXECUTE')",
+                (f"public.{function}()",),
+            ).fetchone()[0] is True
+            assert admin.execute(
+                "SELECT EXISTS ("
+                "  SELECT 1 FROM pg_proc p, "
+                "  aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) acl "
+                "  WHERE p.oid = %s::regprocedure "
+                "    AND acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'"
+                ")",
+                (f"public.{function}()",),
+            ).fetchone()[0] is False
 
     with _connect_as_app(database_url) as app:
+        # RLS is deny-by-default without a transaction-local identity.
         for table in APP_TABLES:
-            app.execute(f'SELECT * FROM public."{table}"').fetchall()
+            assert app.execute(f'SELECT * FROM public."{table}"').fetchall() == []
 
         with app.transaction():
+            app.execute("SELECT set_config('app.auth_username', %s, true)", ("approle",))
             user_id = app.execute(
                 "INSERT INTO public.users (email, username, role, password_hash) "
                 "VALUES (%s, %s, %s, %s) RETURNING id",
-                ("app-role@test.com", "approle", "developer", "scrypt-v1$synthetic"),
+                ("app-role@test.com", "approle", "viewer", "scrypt-v1$synthetic"),
             ).fetchone()[0]
+            # The runtime role may only rehash passwords, never elevate roles.
             app.execute(
-                "UPDATE public.users SET role = %s WHERE id = %s", ("admin", user_id)
+                "UPDATE public.users SET password_hash = %s WHERE id = %s",
+                ("scrypt-v1$rehashed", user_id),
             )
             assert app.execute(
-                "SELECT role FROM public.users WHERE id = %s", (user_id,)
-            ).fetchone()[0] == "admin"
+                "SELECT password_hash FROM public.users WHERE id = %s", (user_id,)
+            ).fetchone()[0] == "scrypt-v1$rehashed"
+            with pytest.raises(psycopg.Error) as exc_info:
+                with app.transaction():
+                    app.execute(
+                        "UPDATE public.users SET role = %s WHERE id = %s", ("admin", user_id)
+                    )
+            assert exc_info.value.sqlstate == "42501"
+            app.execute("SELECT set_config('app.current_user_id', %s, true)", (str(user_id),))
             app.execute("DELETE FROM public.users WHERE id = %s", (user_id,))
+
+        # Registration cannot spoof another account's username or role.
+        for username, role in (("approle", "admin"), ("someone-else", "viewer")):
+            with pytest.raises(psycopg.Error) as exc_info:
+                with app.transaction():
+                    app.execute(
+                        "SELECT set_config('app.auth_username', %s, true)", ("approle",)
+                    )
+                    app.execute(
+                        "INSERT INTO public.users (email, username, role, password_hash) "
+                        "VALUES (%s, %s, %s, %s)",
+                        (f"{username}@test.com", username, role, "scrypt-v1$synthetic"),
+                    )
+            assert exc_info.value.sqlstate == "42501", (username, role, exc_info.value)
 
         denied = [
             "SELECT * FROM public.alembic_version",
@@ -162,6 +216,9 @@ def test_least_privilege_role_grants_and_denials(database_url):
             "DROP TABLE public.users",
             "SELECT setval(pg_get_serial_sequence('public.users', 'id'), 999)",
             "CREATE ROLE should_fail",
+            "UPDATE public.users SET role = 'admin'",
+            "INSERT INTO public.users (email, username, role, password_hash) "
+            "VALUES ('nosession@test.com', 'nosession', 'viewer', 'scrypt-v1$synthetic')",
         ]
         for statement in denied:
             with pytest.raises(psycopg.Error) as exc_info:

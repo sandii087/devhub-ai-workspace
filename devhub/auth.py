@@ -127,6 +127,18 @@ async def get_current_user(
     return user
 
 
+async def require_authenticated_user(
+    current_user: Optional[dict] = Depends(get_current_user),
+) -> dict:
+    if current_user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return current_user
+
+
 def check_permission(user: dict | None, permission: str) -> bool:
     if not user:
         return False
@@ -140,7 +152,7 @@ def check_permission(user: dict | None, permission: str) -> bool:
 
 
 def require_permission(permission: str):
-    async def dependency(current_user: Optional[dict] = Depends(get_current_user)) -> dict:
+    async def dependency(current_user: dict = Depends(require_authenticated_user)) -> dict:
         if current_user is None:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -172,6 +184,7 @@ __all__ = [
     "decode_token",
     "authenticate",
     "get_current_user",
+    "require_authenticated_user",
     "check_permission",
     "require_permission",
 ]

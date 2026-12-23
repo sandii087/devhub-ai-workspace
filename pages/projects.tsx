@@ -6,7 +6,7 @@ type Project = { id: number; name: string; description: string; workspace: strin
 const SEED: Project[] = [
   { id: 1, name: "DevHub AI Platform", description: "Developer collaboration platform with AI agents.", workspace: "Demo Workspace", status: "active" },
   { id: 2, name: "Agent Evaluation Suite", description: "Harness for scoring AI agent outputs.", workspace: "Demo Workspace", status: "planning" },
-  { id: 3, name: "Knowledge Base RAG", description: "Retrieval-augmented answers over docs.", workspace: "Research", status: "active" },
+  { id: 3, name: "Knowledge Base Search", description: "Local keyword search over built-in notes.", workspace: "Research", status: "active" },
 ]
 
 const LS_KEY = "devhub_projects"
