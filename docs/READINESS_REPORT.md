@@ -1,10 +1,13 @@
 # Migration readiness report
 
 Date: 2026-12-24  
-Branch: `feat/devhub-postgresql-migration` (local commits only; not pushed,
-merged or deployed). The existing Render service, legacy Neon Singapore
-database, Supabase project and external systems were preserved and not
-modified.
+Branch: `feat/devhub-postgresql-migration` (pushed to origin; draft PR
+[#1](https://github.com/sandii087/devhub-ai-workspace/pull/1), not merged).
+Isolated free-tier staging is deployed and verified at
+`https://devhub-ai-staging.onrender.com` and
+`https://devhub-ai-staging.vercel.app`. The existing production Render services,
+legacy Neon Singapore database, Supabase project and production environment
+were preserved and not modified. Production cutover has not occurred.
 
 ## Approved strategy: clean start
 
@@ -78,7 +81,7 @@ was not durable and cannot be recovered after restart/deploy/spin-down. The
 approved clean start therefore does not depend on recovering any Render user
 data. The existing Render service remains untouched.
 
-## Isolated staging prepared (free-tier)
+## Isolated staging deployed (free-tier)
 
 Staging uses the existing free Neon Ohio project and a separate database, with
 a distinct runtime role so it does not touch the production clean-start target:
@@ -93,6 +96,9 @@ a distinct runtime role so it does not touch the production clean-start target:
 | Local secret file | `.env.staging` mode `0600`, listed in `.gitignore`, not committed; contains only the runtime role URL (not owner credentials), generated `SECRET_KEY`, `PBKDF2_SALT=devhub-salt`, TLS/channel binding, staging CORS origins |
 | Environment config check | `ENVIRONMENT=staging`, `is_fail_closed=true`, `is_production=false`, PostgreSQL `devhub_staging`, runtime user `devhub_app_staging`, `sslmode=require`, `channel_binding=require`, non-default 64-char secret |
 | Production clean target | `neondb` still at `0001_current_app`, all seven row counts `0`, no `devhub_app` role, and `devhub_app_staging` has no table privileges there |
+| Render staging backend | `devhub-ai-staging` (`srv-dcm2ip61egvs73dmik80`) is **Live** at `https://devhub-ai-staging.onrender.com`; free plan, Ohio, Python 3.12.8, branch `feat/devhub-postgresql-migration`, commit `62cb0c09`, deploy `dep-dcm2ipm1egvs73dmilu0`, `autoDeploy: no`, no disk, health check `/health/ready` |
+| Render staging config | Env keys verified: `ENVIRONMENT=staging`, `DATABASE_URL` using `devhub_app_staging`/`devhub_staging` with TLS/channel binding and no owner credential, `SECRET_KEY` 64 chars, `PYTHON_VERSION=3.12.8`, `PBKDF2_SALT=devhub-salt`, `DB_SSL_MODE=require`, `CORS_ORIGINS` including `https://devhub-ai-staging.vercel.app` |
+| Vercel staging frontend | Separate project `devhub-ai-staging` (`prj_ARwqyYia0wXQUkPQJ7MfTTuSFvdy`) is **Ready** at `https://devhub-ai-staging.vercel.app` (deployment `dpl_6Pe3ZFQECmraTt8GDLcEKywHmDt1`); Next.js, `npm ci`, `npm run build`; `NEXT_PUBLIC_API_URL=https://devhub-ai-staging.onrender.com` set only on staging Production; not Git-connected |
 
 Provisioning applied the migration and the least-privilege script as the Neon
 owner, which is a non-superuser with `CREATEROLE`; the role script was adjusted
@@ -100,14 +106,20 @@ to create least-privilege roles and verify existing role attributes rather
 than attempting superuser-only `ALTER ROLE ... NOSUPERUSER` clauses. The
 updated script was validated locally and against Neon.
 
-Staging cloud services (Render Blueprint and Vercel project) are prepared but
-**not created or deployed**; see [STAGING.md](STAGING.md).
+The Render staging service and separate Vercel staging project were created
+with free-tier resources only. No paid resources were purchased, and neither
+existing production Render service nor the existing production Vercel project
+changed. See [STAGING.md](STAGING.md).
 
 ### Staging synthetic end-to-end verification
 
-A local staging-mode API server was started with `.env.staging` and checked
-with `scripts/verify_staging_e2e.py`. All 12 steps passed against the Neon
-staging database:
+Both local and hosted staging checks passed against the Neon `devhub_staging`
+database. The hosted run used
+`https://devhub-ai-staging.onrender.com` with CORS origin
+`https://devhub-ai-staging.vercel.app`.
+
+`scripts/verify_staging_e2e.py` passed all 12 steps against the hosted staging
+backend:
 
 - root/version, `/health`, `/health/ready` (`database: ok`), CORS preflight for
   `https://devhub-ai-staging.vercel.app`
@@ -115,12 +127,31 @@ staging database:
 - workspace create/list with owner enforcement
 - code review and evaluation persistence
 
-Resulting staging rows after the final verifier rerun (two synthetic runs):
-`2` users, `2` workspaces, `2` evaluations; all other app tables `0`. Each
-synthetic password/token was generated in memory and never printed. The E2E
-script refuses the production hostname by default. The local staging server was
-stopped after verification; `neondb` stayed at zero rows with no `devhub_app`
-role and no table privileges for `devhub_app_staging`.
+Extended hosted checks also passed:
+
+- anonymous and invalid/tampered bearer tokens rejected with `401`; duplicate
+  registration `409`; wrong password `401`
+- client-supplied `owner_id` ignored; workspace owner enforced by the token
+  identity
+- two distinct synthetic users: private workspace isolation in both directions,
+  intended public workspace visibility, and persistence after a fresh login
+- hosted AI code review and evaluation returned `code-review`/`pass`
+- unconfigured CORS origin rejected (`400`, no allow-origin header)
+- staging frontend returned `200`, `/api/healthcheck` returned `200`, and the
+  staging backend hostname is present in its built JavaScript assets
+
+Database verification after the hosted runs showed staging persisted `5` users,
+`6` workspaces and `4` evaluations (all synthetic E2E records; projects, tasks,
+agent_runs and github_repos remain `0`). The runtime role grants remain DML-only
+on the seven app tables with no `alembic_version` access. The production target
+`neondb` remained at `0001_current_app` with zero rows on all seven tables, no
+`devhub_app` role, and no table privileges for `devhub_app_staging`. The E2E
+script refuses the production hostname by default; synthetic passwords/tokens
+were generated in memory and never printed.
+
+Render runtime logs during deployment and testing showed `0` error/5xx lines;
+HTTP statuses were `200` (123), `401` (5), `409` (1), `400` (1), and `405` (1),
+with startup complete and health checks returning `200`.
 
 ## Hardening completed in this pass
 
@@ -156,30 +187,38 @@ role and no table privileges for `devhub_app_staging`.
   build passed.
 - Dependency audit: `npm audit` `0` vulnerabilities.
 - Staging YAML/JSON parse checks passed; SQLite audit hashes unchanged.
+- Hosted staging: `scripts/verify_staging_e2e.py` 12/12 steps passed; extended
+  hosted auth/authorization/multi-user isolation/AI/CORS/persistence/frontend
+  checks passed; Render deploy Live with 0 error/5xx log lines; Vercel
+  deployment Ready at `https://devhub-ai-staging.vercel.app`.
 
 ## GitHub and secrets status
 
-- Feature branch is local: `feat/devhub-postgresql-migration`; no push, merge,
-  PR creation or deployment has occurred.
-- Secret scan over tracked/staged/untracked content found no database
-  credentials, tokens or private keys; only placeholders/documentation redaction
-  examples were present.
-- `.env.neon-validation` and `.env.staging` are ignored and untracked.
-- PR title/body and reviewer checklist are prepared locally for review before
-  any push; see the PR draft file referenced in the final handoff.
+- Feature branch `feat/devhub-postgresql-migration` is pushed to origin at
+  commit `62cb0c09`; draft PR
+  [#1](https://github.com/sandii087/devhub-ai-workspace/pull/1) is open against
+  `main` and not merged. No production deploy occurred.
+- Secret scan over tracked/staged/untracked content and branch commits found no
+  actual database credentials, tokens or private keys; only
+  placeholders/documentation redaction examples were present.
+- `.env.neon-validation` and `.env.staging` are ignored, untracked, and mode
+  `0600`. Render staging holds only the restricted `devhub_app_staging` runtime
+  URL and its generated staging values; no owner credential was placed in
+  Render or Vercel.
+- Existing Render services (`devhub-ai` and `devhub-ai-workspace`) and the
+  existing Vercel production project `devhub-ai-workspace` were verified
+  unchanged after staging deployment.
 
 ## Remaining blockers and required approvals
 
-1. **Push / PR / staging cloud deploy approval:** pushing the branch, opening
-   the PR, and creating/deploying free-tier Render (`devhub-ai-staging`) and
-   Vercel staging resources were not performed and require separate approval.
-   Render free services spin down when idle; no paid plans are configured.
-2. **Production cutover approval:** creating the production runtime role
+1. **Production cutover approval:** creating the production runtime role
    `devhub_app` (separate from staging), setting its password, changing
    production Render environment variables to the runtime PostgreSQL URL,
    deploying the approved revision, and any production smoke/write checks
    require separate explicit approval. Do not put owner/migration credentials
    in Render.
+2. **PR review and merge:** draft PR #1 remains unmerged and requires review;
+   merging to `main` is not approved yet.
 3. **RLS scope:** RLS is deliberately not enabled on the current schema; if
    multi-tenant database-enforced isolation is required, complete the schema
    and transaction-context design in [POSTGRES_SECURITY.md](POSTGRES_SECURITY.md).
@@ -188,3 +227,7 @@ role and no table privileges for `devhub_app_staging`.
    approval. Keep `PBKDF2_SALT` stable if any legacy hashes are ever imported.
 5. **No local SQLite deletion/import:** leave the audited synthetic SQLite files
    untouched; they are not part of the clean-start cutover.
+6. **Staging operational notes:** Render free services spin down when idle;
+   the staging Vercel project is CLI-deployed and not Git-connected, so future
+   staging frontend deploys must run from the approved revision. No paid plans
+   were configured.

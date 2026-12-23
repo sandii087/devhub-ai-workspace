@@ -94,12 +94,20 @@ Staging:
   [STAGING.md](STAGING.md). It defines a separate `devhub-ai-staging` free-plan
   service in Ohio with no persistent disk, and does not modify production
   environment variables.
-- Staging uses the prepared Neon Ohio database `devhub_staging` and runtime
-  role `devhub_app_staging`; local synthetic E2E verification has passed
-  against that database. Creating/deploying the Render/Vercel staging services
-  requires separate approval and a push.
+- **Deployed staging:** `https://devhub-ai-staging.onrender.com` (service
+  `srv-dcm2ip61egvs73dmik80`, Live commit `62cb0c09`, deploy
+  `dep-dcm2ipm1egvs73dmilu0`, free plan, Ohio, no disk, `autoDeploy: no`) uses
+  only the restricted `devhub_app_staging`/`devhub_staging` runtime URL.
+- **Deployed staging frontend:** `https://devhub-ai-staging.vercel.app`
+  (separate project `devhub-ai-staging`, Next.js, CLI-deployed, not
+  Git-connected) with `NEXT_PUBLIC_API_URL` pointing at the staging backend.
+- Hosted synthetic E2E (12 base steps plus extended auth/authorization/
+  multi-user isolation/AI/CORS/persistence/frontend checks) passed against the
+  hosted staging URLs. Production Render services and the production Vercel
+  project were not modified.
 - Synthetic E2E verifier: `python3 scripts/verify_staging_e2e.py --base-url ...
-  --origin ...`; it refuses the production host by default.
+  --origin ...`; it refuses the production host by default. See
+  [STAGING.md](STAGING.md) for hosted commands and CA-bundle notes.
 
 ## Frontend deployment (Vercel)
 
@@ -166,14 +174,18 @@ Clean-start items already completed locally/staging:
       zero rows with no `devhub_app` role.
 - [x] Dependencies audited (`npm audit` 0), backend/frontend tests, typecheck,
       lint and build passed.
-- [x] Secrets ignored/untracked and checked before local commit/PR preparation;
-      no push/deploy performed.
+- [x] Secrets ignored/untracked and checked before commit/PR preparation.
+- [x] Feature branch pushed and draft PR #1 opened against `main` (not merged).
+- [x] Separate free-tier Render staging service `devhub-ai-staging` and
+      separate Vercel staging project deployed; restricted staging runtime URL
+      configured; hosted 12-step E2E plus extended auth/authorization/
+      multi-user isolation/AI/CORS/persistence/frontend checks passed.
+- [x] Existing production Render services, production Vercel project, legacy
+      Singapore database, Supabase, and local SQLite verified untouched.
 
-Remaining production/cloud steps (require separate explicit approval):
+Remaining production steps (require separate explicit approval):
 
-- [ ] Push feature branch / open PR / create free-tier Render and Vercel
-      staging services; deploy staging and repeat synthetic E2E against the
-      cloud URLs.
+- [ ] Review and merge draft PR #1 if approved.
 - [ ] Production pre-cutover Neon backup/branch taken and restore-tested in
       scratch.
 - [ ] Production `devhub_app` least-privilege role provisioned and password
