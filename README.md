@@ -65,9 +65,15 @@ npm run build
 
 - [Deployment](docs/DEPLOYMENT.md)
 - [SQLite to PostgreSQL migration](docs/MIGRATION.md)
+- [Backup, cutover, verification and rollback runbook](docs/CUTOVER_RUNBOOK.md)
+- [PostgreSQL security: least-privilege role and RLS evaluation](docs/POSTGRES_SECURITY.md)
+- [Staging configuration (Render + Vercel)](docs/STAGING.md)
+- [Migration readiness report](docs/READINESS_REPORT.md)
 - [Legacy Singapore database](docs/LEGACY_DATABASE.md)
 
 ## Safety
 
 Migration tooling refuses to touch the legacy 22-table DevHub database
 (`0004_profile`). Cloud databases are never modified by tests or local scripts.
+Staging and production fail closed: both require PostgreSQL and a non-default
+`SECRET_KEY`, and production cutover requires separate approval.

@@ -11,6 +11,9 @@ from dataclasses import dataclass
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 PRODUCTION_ENVIRONMENTS = {"production", "prod"}
+STAGING_ENVIRONMENTS = {"staging", "stage"}
+# Staging must enforce the same fail-closed database/secret rules as production.
+FAIL_CLOSED_ENVIRONMENTS = PRODUCTION_ENVIRONMENTS | STAGING_ENVIRONMENTS
 DEFAULT_SECRET_KEY = "devhub-super-secret-key-change-in-production"
 DEFAULT_PBKDF2_SALT = "devhub-salt"
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", ""}
@@ -72,6 +75,10 @@ class Settings:
     def uses_postgres(self) -> bool:
         return self.database_url.startswith("postgresql")
 
+    @property
+    def is_fail_closed(self) -> bool:
+        return self.environment in FAIL_CLOSED_ENVIRONMENTS
+
 
 def get_settings(database_url: str | None = None) -> Settings:
     """Load settings from the environment.
@@ -81,29 +88,32 @@ def get_settings(database_url: str | None = None) -> Settings:
     """
     environment = (os.getenv("ENVIRONMENT") or os.getenv("APP_ENV") or "development").lower()
     is_production = environment in PRODUCTION_ENVIRONMENTS
+    fail_closed = environment in FAIL_CLOSED_ENVIRONMENTS
 
     raw_url = database_url or os.getenv("DATABASE_URL")
     if not raw_url:
-        if is_production:
+        if fail_closed:
             raise RuntimeError(
-                "DATABASE_URL is required in production; refusing to start without a database"
+                "DATABASE_URL is required in production/staging; refusing to start without a database"
             )
         raw_url = f"sqlite:///{os.getenv('DEVHUB_DB_PATH', './devhub.db')}"
 
     normalized = normalize_database_url(raw_url)
-    if is_production and normalized.startswith("sqlite"):
-        raise RuntimeError("SQLite is not supported in production; set DATABASE_URL to PostgreSQL")
+    if fail_closed and normalized.startswith("sqlite"):
+        raise RuntimeError(
+            "SQLite is not supported in production/staging; set DATABASE_URL to PostgreSQL"
+        )
 
     ssl_mode = os.getenv("DB_SSL_MODE") or None
-    if is_production and not ssl_mode and normalized.startswith("postgresql"):
+    if fail_closed and not ssl_mode and normalized.startswith("postgresql"):
         host = urlsplit(normalized).hostname or ""
         if host not in LOCAL_HOSTS:
             ssl_mode = "require"
     normalized = _with_ssl_options(normalized, ssl_mode, os.getenv("DB_SSL_ROOT_CERT") or None)
 
     secret_key = os.getenv("SECRET_KEY") or DEFAULT_SECRET_KEY
-    if is_production and secret_key == DEFAULT_SECRET_KEY:
-        raise RuntimeError("SECRET_KEY must be set to a non-default value in production")
+    if fail_closed and secret_key == DEFAULT_SECRET_KEY:
+        raise RuntimeError("SECRET_KEY must be set to a non-default value in production/staging")
 
     origins = tuple(
         origin.strip()

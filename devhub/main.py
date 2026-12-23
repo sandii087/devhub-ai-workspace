@@ -28,7 +28,7 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    if settings.is_production:
+    if settings.is_fail_closed:
         with get_engine().connect() as connection:
             connection.execute(text("SELECT 1"))
     elif os.getenv("DEVHUB_AUTO_CREATE", "1") == "1" and get_engine().dialect.name == "sqlite":

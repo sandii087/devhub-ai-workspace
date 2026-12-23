@@ -43,6 +43,31 @@ def test_production_adds_ssl_require_for_remote_host(monkeypatch):
     assert parse_qs(urlsplit(settings.database_url).query)["sslmode"] == ["require"]
 
 
+def test_staging_fails_closed_like_production(monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "staging")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("SECRET_KEY", "staging-secret")
+    with pytest.raises(RuntimeError, match="DATABASE_URL is required"):
+        get_settings()
+
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///./devhub.db")
+    with pytest.raises(RuntimeError, match="SQLite is not supported"):
+        get_settings()
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@db.example.com:5432/devhub")
+    monkeypatch.delenv("SECRET_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="SECRET_KEY"):
+        get_settings()
+
+    monkeypatch.setenv("SECRET_KEY", "staging-secret")
+    monkeypatch.delenv("DB_SSL_MODE", raising=False)
+    settings = get_settings()
+    assert settings.environment == "staging"
+    assert settings.is_production is False
+    assert settings.is_fail_closed is True
+    assert parse_qs(urlsplit(settings.database_url).query)["sslmode"] == ["require"]
+
+
 def test_production_localhost_does_not_force_ssl(monkeypatch):
     monkeypatch.setenv("ENVIRONMENT", "production")
     monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@127.0.0.1:5432/devhub")

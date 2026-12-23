@@ -25,6 +25,7 @@ htmlcov/
 .env.local
 .env.development
 .env.production
+.env.neon-validation
 
 # Local database archives (may contain password hashes)
 backups/

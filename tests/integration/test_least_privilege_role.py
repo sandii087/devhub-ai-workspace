@@ -1,0 +1,172 @@
+"""Validate the least-privilege PostgreSQL application role on a throwaway cluster."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import psycopg
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts" / "postgres_least_privilege.sql"
+APP_TABLES = (
+    "users",
+    "workspaces",
+    "projects",
+    "tasks",
+    "agent_runs",
+    "evaluations",
+    "github_repos",
+)
+
+
+def _alembic(database_url: str, *args: str) -> subprocess.CompletedProcess:
+    env = os.environ.copy()
+    env["DATABASE_URL"] = database_url
+    env["ENVIRONMENT"] = "test"
+    return subprocess.run(
+        [sys.executable, "-m", "alembic", *args],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _psql_script(database_url: str) -> subprocess.CompletedProcess:
+    psql = shutil.which("psql")
+    if psql is None:
+        pytest.skip("psql is required for least-privilege role tests")
+    return subprocess.run(
+        [psql, "-X", "-v", "ON_ERROR_STOP=1", "-f", str(SCRIPT), database_url],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _prepare_migrated_database(database_url: str) -> None:
+    from devhub.db import get_engine
+    from devhub.orm import Base
+
+    Base.metadata.drop_all(get_engine())
+    result = _alembic(database_url, "upgrade", "head")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def _connect_as_app(database_url: str) -> psycopg.Connection:
+    parts = urlsplit(database_url)
+    return psycopg.connect(
+        host=parts.hostname,
+        port=parts.port or 5432,
+        dbname=parts.path.lstrip("/"),
+        user="devhub_app",
+        autocommit=True,
+    )
+
+
+def test_least_privilege_role_grants_and_denials(database_url):
+    _prepare_migrated_database(database_url)
+
+    first = _psql_script(database_url)
+    assert first.returncode == 0, first.stdout + first.stderr
+    # The script must be safe to re-run after future migrations.
+    second = _psql_script(database_url)
+    assert second.returncode == 0, second.stdout + second.stderr
+
+    with psycopg.connect(database_url, autocommit=True) as admin:
+        attributes = admin.execute(
+            "SELECT rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolcanlogin, "
+            "rolreplication, rolbypassrls FROM pg_roles WHERE rolname = 'devhub_app'"
+        ).fetchone()
+        assert attributes == (False, False, False, False, True, False, False)
+
+        assert admin.execute(
+            "SELECT has_database_privilege('devhub_app', current_database(), 'CONNECT')"
+        ).fetchone()[0] is True
+        assert admin.execute(
+            "SELECT has_database_privilege('devhub_app', current_database(), 'CREATE')"
+        ).fetchone()[0] is False
+        assert admin.execute(
+            "SELECT has_schema_privilege('devhub_app', 'public', 'USAGE')"
+        ).fetchone()[0] is True
+        assert admin.execute(
+            "SELECT has_schema_privilege('devhub_app', 'public', 'CREATE')"
+        ).fetchone()[0] is False
+        for table in APP_TABLES:
+            for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+                assert admin.execute(
+                    "SELECT has_table_privilege('devhub_app', %s, %s)",
+                    (f"public.{table}", privilege),
+                ).fetchone()[0] is True
+            for privilege in ("TRUNCATE", "REFERENCES", "TRIGGER"):
+                assert admin.execute(
+                    "SELECT has_table_privilege('devhub_app', %s, %s)",
+                    (f"public.{table}", privilege),
+                ).fetchone()[0] is False
+        assert admin.execute(
+            "SELECT has_table_privilege('devhub_app', 'public.alembic_version', 'SELECT')"
+        ).fetchone()[0] is False
+        assert admin.execute(
+            "SELECT has_sequence_privilege('devhub_app', "
+            "pg_get_serial_sequence('public.users', 'id'), 'USAGE')"
+        ).fetchone()[0] is True
+        assert admin.execute(
+            "SELECT has_sequence_privilege('devhub_app', "
+            "pg_get_serial_sequence('public.users', 'id'), 'UPDATE')"
+        ).fetchone()[0] is False
+
+        rls = admin.execute(
+            "SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class "
+            "WHERE relnamespace = 'public'::regnamespace AND relname = ANY(%s) "
+            "ORDER BY relname",
+            (list(APP_TABLES),),
+        ).fetchall()
+        assert len(rls) == len(APP_TABLES)
+        assert all(enabled is False and forced is False for _, enabled, forced in rls)
+
+    with _connect_as_app(database_url) as app:
+        for table in APP_TABLES:
+            app.execute(f'SELECT * FROM public."{table}"').fetchall()
+
+        with app.transaction():
+            user_id = app.execute(
+                "INSERT INTO public.users (email, username, role, password_hash) "
+                "VALUES (%s, %s, %s, %s) RETURNING id",
+                ("app-role@test.com", "approle", "developer", "scrypt-v1$synthetic"),
+            ).fetchone()[0]
+            app.execute(
+                "UPDATE public.users SET role = %s WHERE id = %s", ("admin", user_id)
+            )
+            assert app.execute(
+                "SELECT role FROM public.users WHERE id = %s", (user_id,)
+            ).fetchone()[0] == "admin"
+            app.execute("DELETE FROM public.users WHERE id = %s", (user_id,))
+
+        denied = [
+            "SELECT * FROM public.alembic_version",
+            "CREATE TABLE public.should_fail (id integer)",
+            "ALTER TABLE public.users ADD COLUMN should_fail text",
+            "TRUNCATE TABLE public.users",
+            "DROP TABLE public.users",
+            "SELECT setval(pg_get_serial_sequence('public.users', 'id'), 999)",
+            "CREATE ROLE should_fail",
+        ]
+        for statement in denied:
+            with pytest.raises(psycopg.Error) as exc_info:
+                app.execute(statement)
+            assert exc_info.value.sqlstate == "42501", (statement, exc_info.value)
+
+
+def test_role_script_refuses_legacy_schema(database_url):
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute("CREATE TABLE organizations (id integer PRIMARY KEY)")
+
+    result = _psql_script(database_url)
+    assert result.returncode != 0
+    assert "legacy 22-table" in (result.stdout + result.stderr)

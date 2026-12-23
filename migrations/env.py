@@ -14,7 +14,7 @@ from alembic import context
 from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect, pool, text
 
-from devhub.config import PRODUCTION_ENVIRONMENTS, normalize_database_url
+from devhub.config import FAIL_CLOSED_ENVIRONMENTS, normalize_database_url
 from devhub.orm import Base
 
 config = context.config
@@ -33,8 +33,8 @@ def _database_url() -> str:
         )
     url = normalize_database_url(url)
     environment = (os.getenv("ENVIRONMENT") or os.getenv("APP_ENV") or "development").lower()
-    if url.startswith("sqlite") and environment in PRODUCTION_ENVIRONMENTS:
-        raise RuntimeError("SQLite is not supported in production")
+    if url.startswith("sqlite") and environment in FAIL_CLOSED_ENVIRONMENTS:
+        raise RuntimeError("SQLite is not supported in production/staging")
     return url
 
 

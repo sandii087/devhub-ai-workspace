@@ -27,4 +27,6 @@ the current seven-table application in this workspace, whose chain is
 - Never set `ALLOW_LEGACY_DATABASE=1` against the Singapore database.
 
 Future isolated validation belongs in the new Neon Ohio project, and only with
-explicit approval.
+explicit approval. Local SQLite snapshots audited on this machine use the
+current seven-table schema and contain only synthetic test data; they are not
+the legacy database. See [READINESS_REPORT.md](READINESS_REPORT.md).

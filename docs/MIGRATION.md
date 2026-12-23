@@ -19,12 +19,23 @@ never writes to the SQLite source.
 - A JSON archive of every source row is written by default (mode `0600`); it
   contains password hashes and must be handled as a secret.
 
+## Credentials
+
+Run the importer with the owner/migration credential (`--database-url
+"$MIGRATION_DATABASE_URL"` or `DATABASE_URL` set to that URL), not the runtime
+`devhub_app` role: the importer resets sequences with `setval`, which requires
+sequence `UPDATE` privilege intentionally withheld from the app role. See
+[POSTGRES_SECURITY.md](POSTGRES_SECURITY.md) and
+[CUTOVER_RUNBOOK.md](CUTOVER_RUNBOOK.md).
+
 ## Passwords
 
 Existing SQLite hashes are PBKDF2-HMAC-SHA256. They are copied verbatim and
 still verify after the move. On the next successful login the backend re-hashes
 the password with scrypt (`scrypt-v1$...`). No password reset is required.
 `PBKDF2_SALT` must remain at its old value until every user has logged in once.
+A configured `PBKDF2_SALT` is honored for legacy bare PBKDF2 hashes (default
+`devhub-salt`); see the compatibility test in `tests/unit/test_auth.py`.
 
 ## Procedure
 
@@ -35,23 +46,31 @@ sqlite3 "file:$PWD/devhub.db?mode=ro" ".backup '$PWD/devhub-snapshot.db'"
 sqlite3 devhub-snapshot.db "PRAGMA integrity_check;"
 shasum -a 256 devhub-snapshot.db
 
-# 1. Point at the NEW database only (never the legacy Singapore one).
-export DATABASE_URL='postgresql+psycopg://...'
-alembic upgrade head
+# 1. Point at the NEW database only (never the legacy Singapore one), using
+#    the owner/migration credential (not the runtime devhub_app role).
+#    A plain postgresql:// URL works with psql and is normalized by Alembic.
+export MIGRATION_DATABASE_URL='postgresql://...'
+alembic -x dburl="$MIGRATION_DATABASE_URL" upgrade head
+psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 \
+  -f scripts/postgres_least_privilege.sql
 
 # 2. Dry run: performs the import and verification inside a transaction,
 #    then rolls back. No archive is written in dry-run mode.
 python scripts/migrate_sqlite_to_postgres.py \
-  --sqlite-path ./devhub-snapshot.db --dry-run --report /tmp/devhub-dry-run.json
+  --sqlite-path ./devhub-snapshot.db \
+  --database-url "$MIGRATION_DATABASE_URL" \
+  --dry-run --report /tmp/devhub-dry-run.json
 
 # 3. Real import (writes the JSON archive by default).
 python scripts/migrate_sqlite_to_postgres.py \
   --sqlite-path ./devhub-snapshot.db \
+  --database-url "$MIGRATION_DATABASE_URL" \
   --archive-dir ./backups --report ./backups/import-report.json
 
 # 4. Re-run to prove idempotency (insert mode skips existing rows).
 python scripts/migrate_sqlite_to_postgres.py \
-  --sqlite-path ./devhub-snapshot.db --no-archive
+  --sqlite-path ./devhub-snapshot.db \
+  --database-url "$MIGRATION_DATABASE_URL" --no-archive
 ```
 
 ## Verification
@@ -80,3 +99,7 @@ the application back at SQLite in production.
   reports the missing id.
 - The importer targets the current seven-table schema. It is not compatible
   with the legacy 22-table `0004_profile` schema and refuses it explicitly.
+- Local SQLite files audited in this workspace contain only synthetic test
+  rows; do not treat them as the authoritative production source. See
+  [READINESS_REPORT.md](READINESS_REPORT.md). The importer has not been run
+  against production data.

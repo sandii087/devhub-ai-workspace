@@ -59,6 +59,19 @@ def test_legacy_password_hash_still_works_and_is_upgraded(database_url):
     assert authenticate_user("legacy", "legacy-password") is not None
 
 
+def test_legacy_pbkdf2_hash_uses_configured_salt(monkeypatch):
+    from devhub.config import get_settings
+    from devhub.security import verify_password
+
+    monkeypatch.setenv("PBKDF2_SALT", "custom-legacy-salt")
+    configured = _legacy_hash("legacy-password", salt="custom-legacy-salt")
+    default_salt_hash = _legacy_hash("legacy-password")
+
+    assert get_settings().pbkdf2_salt == "custom-legacy-salt"
+    assert verify_password("legacy-password", configured)
+    assert not verify_password("legacy-password", default_salt_hash)
+
+
 def test_disabled_user_cannot_authenticate(database_url):
     from devhub.database import create_user
     from devhub.db import session_scope
