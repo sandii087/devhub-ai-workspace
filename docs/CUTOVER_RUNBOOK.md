@@ -8,6 +8,13 @@ Preserve the existing Render service, the legacy Singapore database and the
 Supabase project untouched until a separately approved decommission. Never run
 these commands with `set -x` or paste database URLs into logs/chat.
 
+> **Executed 2026-12-24:** production cutover was completed under explicit
+> approval following this runbook (PR #1 merged as `aa7aa407`; production
+> backend `dep-dcmcigjl550s7388i3kg` live; 19/19 synthetic production smoke
+> steps passed). The Supabase project was audited dependency-free but **not
+> deleted**; internal export and deletion still require separate approval.
+> See [READINESS_REPORT.md](READINESS_REPORT.md).
+
 ## Stop conditions
 
 Stop and escalate if any of these is true:

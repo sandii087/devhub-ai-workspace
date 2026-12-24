@@ -1,43 +1,58 @@
 # Migration and security readiness report
 
-Date: 2026-12-24  
-Branch: `feat/devhub-postgresql-migration` (pushed to origin; draft PR
-[#1](https://github.com/sandii087/devhub-ai-workspace/pull/1), not merged).
-Latest deployed code revision: `6535e116` (documentation updates follow on the
-same branch). Isolated free-tier staging is deployed and verified at
+Date: 2026-12-24 (post-cutover update)
+Production outcome: **cutover executed and verified — production is live on the
+hardened code.** PR [#1](https://github.com/sandii087/devhub-ai-workspace/pull/1)
+was merged (`aa7aa407`); the production backend (`dep-dcmcigjl550s7388i3kg`)
+and Vercel production frontend (`devhub-ai-workspace-lecdtzugp-…`) are live.
+Isolated staging remains deployed at
 `https://devhub-ai-staging.onrender.com` and
-`https://devhub-ai-staging.vercel.app`. The existing production Render services,
-legacy Neon Singapore database, Supabase project and production environment
-were preserved and not modified. Production cutover has not occurred.
+`https://devhub-ai-staging.vercel.app`. The separate legacy `devhub-ai` Render
+service and legacy Neon Singapore database were not modified. The old Supabase
+project (`khhlmqrkmvfmvbsrdmtv`) was **not deleted**; see the decommission
+audit below.
 
-## Production go/no-go
+## Production go-live outcome
 
-**Recommendation: NO-GO for production cutover today.** The application
-hardening, PostgreSQL schema/RLS, and isolated staging validation pass, but the
-following require separate explicit approval and remain blockers:
+**GO — cutover completed 2026-12-24 under explicit approval**, in this order:
+production Render `autoDeploy` disabled and the vulnerable old service
+suspended; pre-cutover Neon backup taken and restore-tested; `neondb` migrated
+`0001_current_app → 0002_security_hardening` with zero pre-existing rows;
+least-privilege `devhub_app` role provisioned; secure production env
+(`ENVIRONMENT=production`, strong `SECRET_KEY`, runtime `DATABASE_URL`,
+`DB_SSL_MODE=require`, HTTPS-only `CORS_ORIGINS`, `PBKDF2_SALT`,
+`PYTHON_VERSION=3.12.8`; legacy `JWT_SECRET`/`GEMINI_API_KEY` removed); build
+`pip install -e .` and health check `/health/ready` configured. The hardened
+backend was deployed (19/19 synthetic smoke steps passed), PR #1 merged, and
+the merged `main` revision redeployed. Vercel production env points at the
+production backend and Preview env at the staging backend (preview isolation).
+Fresh post-cutover backup `backups/post-cutover-20261224-130158.dump` was
+restore-verified (revision `0002_security_hardening`, counts match live, forced
+RLS on all seven tables). Production logs showed 0 5xx/0 tracebacks.
 
-1. **Immediate containment for the legacy production default JWT secret
-   vulnerability.** The existing production Render service (`main`, old
-   revision `a2de36d8`) predates fail-closed configuration and has no
-   `ENVIRONMENT`/`SECRET_KEY`; it must be treated as using the built-in default
-   JWT secret. Recommended immediate containment (requires owner approval since
-   it changes production): pause the old service until cutover, or inject a
-   strong random `SECRET_KEY` (>= 32 bytes) into the existing production
-   environment. Do not leave it running with the default secret.
-2. **Production merge/deploy hazard:** production Render
-   `devhub-ai-workspace` has `autoDeploy: yes` on `main` and production Vercel
-   `devhub-ai-workspace` is Git-connected to `main`. Merging PR #1 without an
-   approved cutover sequence would deploy both frontends/backends to production
-   automatically; the hardened backend now fails closed without
-   `ENVIRONMENT`/strong `SECRET_KEY`/explicit HTTPS `CORS_ORIGINS` and still
-   points at the legacy Supabase URL. Control autoDeploy and complete the
-   approved cutover before any merge.
-3. **Production database cutover not performed:** production target `neondb`
-   remains at `0001_current_app` with zero rows and no `devhub_app` role.
-   Migrating to `0002_security_hardening`, provisioning `devhub_app` with an
-   interactive password, taking/restore-testing a pre-cutover backup, and
-   updating production Render build/health/env all require separate approval.
-4. **PR #1 review/merge** is not approved yet.
+### Supabase decommission-readiness audit (project `khhlmqrkmvfmvbsrdmtv`)
+
+- **Dependency check: clean.** Production and staging Render services use Neon
+  Ohio exclusively (`neondb` / `devhub_staging`, no `SUPABASE_*` variables);
+  repository code/config contains Supabase references only in historical docs;
+  no GitHub secrets, no GitHub Actions workflows, no Render cron jobs (three
+  web services only), and Vercel env vars reference only the Render backends.
+  No application, deployment, environment variable, integration or scheduled
+  job depends on the old Supabase project.
+- **Internal inspection: blocked on project-scoped access.** The MCP Supabase
+  connection available in this environment is bound to a *different* project,
+  and no Supabase access token, CLI credential or retained khhl database URL
+  was available, so khhl's tables/records/auth users/storage/edge functions
+  could not be inventoried or exported from here. (Read-only probes were made
+  against that other MCP-bound project only; nothing was modified or exported
+  from it.) A public unauthenticated probe of khhl returned `401` (active
+  project, keys required; no data inferred).
+- **Verdict: safe to delete from the dependency standpoint; do not delete yet.**
+  Before deletion, export khhl's data/configuration once via project-scoped
+  access (dashboard, Supabase CLI with a scoped token, or rebinding MCP to
+  khhl), or explicitly accept that any residual khhl-only data is disposable.
+  Deletion itself still requires separate explicit approval. Supabase was not
+  deleted and no other Supabase project was modified.
 
 ## Approved strategy: clean start
 
@@ -62,9 +77,12 @@ database was approved on 2026-12-24:
 Connectivity was checked through scripts that loaded `.env.neon-validation`
 without printing the URL or password:
 
-- Production target `neondb` on Neon Ohio `us-east-2`: revision
-  `0001_current_app`; all seven application row counts `0`; no `devhub_app`
-  role; `devhub_app_staging` has no table privileges there.
+- Production target `neondb` on Neon Ohio `us-east-2`: **was** revision
+  `0001_current_app` with all seven row counts `0` before cutover; at the
+  2026-12-24 cutover it was migrated to `0002_security_hardening`,
+  `devhub_app` was provisioned, and it now holds only synthetic smoke rows
+  from approved verification. `devhub_app_staging` has no table privileges
+  there.
 - Staging database `devhub_staging`: revision
   `0002_security_hardening`; forced RLS on all seven tables; runtime role
   `devhub_app_staging` hardened (see below).
@@ -220,46 +238,39 @@ Render data. Production Render remains at deploy `dep-dcjc3vks728c73abfb8g`
 
 ## GitHub and secrets status
 
-- Feature branch `feat/devhub-postgresql-migration` is pushed to origin;
-  hardening code commit `6535e116` is deployed on staging; draft PR
-  [#1](https://github.com/sandii087/devhub-ai-workspace/pull/1) remains open
-  against `main` and not merged.
-- `.env.neon-validation` and `.env.staging` are ignored, untracked, and mode
-  `0600`. Render staging holds only the restricted `devhub_app_staging` runtime
-  URL and generated staging values; no owner credential was placed in Render
-  or Vercel.
-- Existing Render services (`devhub-ai` and `devhub-ai-workspace`), the
-  existing Vercel production environment, legacy Singapore database, Supabase
-  and local SQLite files were not modified.
+- PR [#1](https://github.com/sandii087/devhub-ai-workspace/pull/1) merged as
+  `aa7aa407`; hardened code `6535e116`/`d4e06589` is live on production and
+  staging. This post-cutover documentation update follows separately.
+- `.env.neon-validation`, `.env.staging` and `.env.production` are ignored,
+  untracked, and mode `0600`. Render production/staging hold only restricted
+  runtime URLs and generated secrets; no owner credential was placed in Render
+  or Vercel. No credential values were printed during cutover or audit.
+- The separate legacy `devhub-ai` Render service and legacy Singapore database
+  were not modified. The old Supabase project was audited (dependency-free) but
+  not deleted; local SQLite files remain untouched.
 
-## Remaining blockers and required approvals
+## Remaining follow-ups and required approvals
 
-1. **Immediate containment (approval required):** pause the legacy production
-   Render service or inject a strong `SECRET_KEY` to remove the default JWT
-   secret exposure; control `autoDeploy` before any merge.
-2. **Production cutover approval:** pre-cutover Neon backup/branch +
-   restore test; migrate `neondb` `0001_current_app` → `0002_security_hardening`
-   with owner credential; provision `devhub_app` and set its password
-   interactively; update production Render build (`pip install -e .`), health
-   check (`/health/ready`), `PYTHON_VERSION=3.12.8`, and env keys
-   (`ENVIRONMENT=production`, runtime `DATABASE_URL`, `DB_SSL_MODE=require`,
-   explicit HTTPS `CORS_ORIGINS`, strong `SECRET_KEY`, preserved
-   `PBKDF2_SALT`); deploy approved revision; run approved smoke checks. Do not
-   put owner/migration credentials in Render.
-3. **PR review/merge approval:** do not merge PR #1 until autoDeploy/production
-   config/cutover sequence is approved and controlled.
-4. **LLM integration is a separate milestone:** no LLM provider is configured;
+1. **Supabase deletion (separate approval required):** export
+   `khhlmqrkmvfmvbsrdmtv` internally once via project-scoped access (the MCP
+   connection available here is bound to a different project; no khhl token or
+   DB URL was retained), or explicitly accept residual khhl-only data as
+   disposable. Dependency-side evidence shows nothing depends on it.
+2. **Production Render `autoDeploy` decision:** currently off (manual backend
+   deploys). Re-enable deliberately when ready; Vercel production auto-deploys
+   on merges to `main`.
+3. **LLM integration is a separate milestone:** no LLM provider is configured;
    code review and evaluation are deterministic/rule-based. Any Gemini/other
    LLM integration would need a separate approved design (provider adapter, key
    management, prompt/data-handling/consent, rate limiting, cost controls,
    evaluation guardrails and tests). Knowledge base is local keyword search
    only; no ingestion/embeddings/pgvector RAG exists.
-5. **Legacy resources:** do not delete Supabase, the legacy Neon Singapore
-   database (`0004_profile`), or old Render resources without separate
-   approval. Keep `PBKDF2_SALT` stable if any legacy hashes are ever imported.
-6. **SQLite files:** leave the audited synthetic SQLite copies untouched; no
+4. **Legacy resources:** do not delete the legacy Neon Singapore database
+   (`0004_profile`) or old Render resources without separate approval. Keep
+   `PBKDF2_SALT` stable if any legacy hashes are ever imported.
+5. **SQLite files:** leave the audited synthetic SQLite copies untouched; no
    import/deletion is part of clean start.
-7. **Staging operational notes:** Render free services spin down when idle;
+6. **Staging operational notes:** Render free services spin down when idle;
    the staging Vercel project is CLI-deployed and not Git-connected, so future
    staging frontend deploys must run explicitly against `devhub-ai-staging`.
    No paid plans were configured.
