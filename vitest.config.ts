@@ -1,0 +1,10 @@
+import { defineConfig } from "vitest/config"
+
+export default defineConfig({
+  test: {
+    environment: "jsdom",
+    environmentOptions: { jsdom: { url: "http://localhost:3000" } },
+    setupFiles: ["tests/frontend/setup.ts"],
+    include: ["tests/frontend/**/*.test.ts"],
+  },
+})

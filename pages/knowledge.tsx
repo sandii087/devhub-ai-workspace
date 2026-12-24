@@ -9,21 +9,21 @@ const DOCS: Doc[] = [
     title: "Deployment runbook",
     tags: ["deploy", "render", "vercel"],
     content:
-      "Backend deploys to Render from the main branch using uvicorn main:app. Frontend deploys to Vercel. DATABASE_URL and GEMINI_API_KEY are set as environment variables, never committed.",
+      "Backend deploys to Render with uvicorn main:app. Frontend deploys to Vercel. Hosted environments require DATABASE_URL, SECRET_KEY, ENVIRONMENT, PBKDF2_SALT and DB_SSL_MODE; secrets are never committed. No LLM API key is used today.",
   },
   {
     id: "d2",
     title: "Agent architecture",
     tags: ["agents", "architecture"],
     content:
-      "Seven agents extend BaseAgent: code review, debugging, testing/QA, documentation, project planning, AI evaluation and repository analysis. Agent runs are persisted and can be scored in the evaluation lab.",
+      "Seven agents extend BaseAgent in code. Only rule-based code review and heuristic evaluation are exposed as authenticated API endpoints; the others are not deployed. LLM-backed agents are a separate milestone.",
   },
   {
     id: "d3",
     title: "Authentication & roles",
     tags: ["auth", "security"],
     content:
-      "JWT HS256 tokens with PBKDF2 password hashing. Roles include admin, developer, reviewer, viewer and guest. Guests can only view demos.",
+      "JWT HS256 tokens with scrypt password hashing (legacy PBKDF2 hashes upgrade on login). Roles include admin, developer, reviewer, viewer and guest. Guest access is limited to public health and demo endpoints.",
   },
 ]
 
@@ -49,7 +49,7 @@ export default function KnowledgePage() {
   return (
     <AppShell
       title="Knowledge Base"
-      subtitle="Keyword-grounded retrieval over workspace docs. The RAG interface runs locally in your browser today; vector search via pgvector is on the roadmap."
+      subtitle="Local keyword search over a few built-in notes in your browser. There is no backend ingestion, embeddings or RAG integration yet; vector search via pgvector is a separate milestone."
     >
       <Card className="mb-6">
         <input

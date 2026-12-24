@@ -14,10 +14,8 @@ import ast
 import json
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any, Tuple
-
-from devhub.database import create_agent_run, update_agent_run
 
 
 class BaseAgent:
@@ -40,7 +38,7 @@ class BaseAgent:
         self.status = "completed" if not error else "failed"
         self.output = output
         self.error = error
-        self.completed_at = datetime.utcnow()
+        self.completed_at = datetime.now(timezone.utc)
 
     def __str__(self):
         return f"{self.name} ({self.agent_type})"
@@ -87,7 +85,7 @@ class CodeReviewAgent(BaseAgent):
 
         finally:
             self.record_run(self.output, self.error)
-            return self.output or {}
+        return self.output or {}
 
 
 class DebuggingAgent(BaseAgent):
@@ -139,7 +137,7 @@ class DebuggingAgent(BaseAgent):
 
         finally:
             self.record_run(self.output, self.error)
-            return self.output or {}
+        return self.output or {}
 
 
 class TestingQAAgent(BaseAgent):
@@ -187,7 +185,7 @@ def {test_name}({', '.join(params)}):
 
         finally:
             self.record_run(self.output, self.error)
-            return self.output or {}
+        return self.output or {}
 
 
 class DocumentationAgent(BaseAgent):
@@ -285,7 +283,7 @@ class DocumentationAgent(BaseAgent):
 
         finally:
             self.record_run(self.output, self.error)
-            return self.output or {}
+        return self.output or {}
 
 
 class ProjectPlanningAgent(BaseAgent):
@@ -348,7 +346,7 @@ class ProjectPlanningAgent(BaseAgent):
 
         finally:
             self.record_run(self.output, self.error)
-            return self.output or {}
+        return self.output or {}
 
 
 class RepositoryAnalysisAgent(BaseAgent):
@@ -402,7 +400,7 @@ class RepositoryAnalysisAgent(BaseAgent):
 
         finally:
             self.record_run(self.output, self.error)
-            return self.output or {}
+        return self.output or {}
 
 
 class AIEvaluationAgent(BaseAgent):
@@ -493,4 +491,4 @@ class AIEvaluationAgent(BaseAgent):
 
         finally:
             self.record_run(self.output, self.error)
-            return self.output or {}
+        return self.output or {}

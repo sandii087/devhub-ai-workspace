@@ -1,0 +1,32 @@
+# Staging-only Render Blueprint for DevHub AI.
+# Applying this file creates/updates the separate "devhub-ai-staging" service;
+# it does not touch the existing production service or its environment.
+# See docs/STAGING.md. Do not put migration/owner DB credentials in this
+# runtime service; run Alembic separately with the owner credential.
+services:
+  - type: web
+    name: devhub-ai-staging
+    runtime: python
+    region: ohio
+    plan: free
+    autoDeploy: false
+    buildCommand: pip install -e .
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health/ready
+    envVars:
+      - key: ENVIRONMENT
+        value: staging
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: DATABASE_URL
+        sync: false
+      - key: SECRET_KEY
+        generateValue: true
+      - key: PBKDF2_SALT
+        sync: false
+      - key: DB_SSL_MODE
+        value: require
+      - key: CORS_ORIGINS
+        sync: false
+      - key: RATE_LIMIT_WINDOW_SECONDS
+        value: "60"

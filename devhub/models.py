@@ -1,6 +1,6 @@
 """Data models for DevHub AI using Pydantic-like schemas (plain Python classes)."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any
 
 
@@ -15,11 +15,11 @@ class User:
         self.role = role
         self.is_active = is_active
         self.disabled = disabled
-        self.created_at = datetime.utcnow()
+        self.created_at = datetime.now(timezone.utc)
     
     def has_permission(self, permission: str) -> bool:
         """Check if this user has a specific permission."""
-        from devhub.auth import check_permission, ROLE_PERMISSIONS, UserRole
+        from .auth import check_permission, ROLE_PERMISSIONS, UserRole
         return check_permission({"role": self.role}, permission)
     
     def __str__(self):
@@ -35,12 +35,12 @@ class Workspace:
         self.description = description
         self.owner_id = owner_id
         self.is_private = is_private
-        self.created_at = datetime.utcnow()
+        self.created_at = datetime.now(timezone.utc)
         self.projects: List["Project"] = []
     
     def has_permission(self, user_role: str, permission: str) -> bool:
         """Check if a user with given role can perform this action."""
-        from devhub.auth import check_permission
+        from .auth import check_permission
         return check_permission({"role": user_role}, permission)
 
 
@@ -57,11 +57,11 @@ class Project:
         self.is_private = is_private
         self.github_repo_url = github_repo_url
         self.tasks: List["Task"] = []
-        self.created_at = datetime.utcnow()
+        self.created_at = datetime.now(timezone.utc)
     
     def has_permission(self, user_role: str, permission: str) -> bool:
         """Check if a user with given role can perform this action."""
-        from devhub.auth import check_permission
+        from .auth import check_permission
         return check_permission({"role": user_role}, permission)
 
 
@@ -83,11 +83,11 @@ class Task:
         self.status = status
         self.priority = priority
         self.due_date = due_date
-        self.created_at = datetime.utcnow()
+        self.created_at = datetime.now(timezone.utc)
     
     def has_permission(self, user_role: str, permission: str) -> bool:
         """Check if a user with given role can perform this action."""
-        from devhub.auth import check_permission
+        from .auth import check_permission
         return check_permission({"role": user_role}, permission)
 
 
@@ -105,12 +105,12 @@ class AgentRun:
         self.status = status
         self.output = output
         self.error = error
-        self.started_at = datetime.utcnow() if status in ["pending", "running"] else None
-        self.completed_at = datetime.utcnow() if status in ["completed", "failed", "cancelled"] else None
+        self.started_at = datetime.now(timezone.utc) if status in ["pending", "running"] else None
+        self.completed_at = datetime.now(timezone.utc) if status in ["completed", "failed", "cancelled"] else None
     
     def has_permission(self, user_role: str, permission: str) -> bool:
         """Check if a user with given role can view this agent run."""
-        from devhub.auth import check_permission
+        from .auth import check_permission
         return check_permission({"role": user_role}, f"view_{self.agent_type}_results")
 
 
@@ -131,9 +131,9 @@ class Evaluation:
         self.evidence = evidence
         self.agent_name = agent_name
         self.run_id = run_id
-        self.created_at = datetime.utcnow()
+        self.created_at = datetime.now(timezone.utc)
     
     def has_permission(self, user_role: str, permission: str) -> bool:
         """Check if a user with given role can view this evaluation."""
-        from devhub.auth import check_permission
+        from .auth import check_permission
         return check_permission({"role": user_role}, "view_evaluations")

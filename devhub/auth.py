@@ -1,41 +1,53 @@
 """Authentication and authorization for DevHub AI.
 
-Provides:
-- Email/password authentication
-- Google OAuth via Authlib
-- JWT session management
-- Role-based access control (Owner, Admin, Developer, Reviewer, Viewer, Guest)
-- Permission enforcement on backend
+Provides password authentication backed by the database, signed JWT sessions
+and role-based access control.  Legacy insecure token fallbacks were removed.
 """
 
-import os
-import hashlib
-import secrets
-import base64
-import json
-from datetime import datetime, timedelta
-from typing import Optional, Dict, Any, List, Union
+from __future__ import annotations
 
-# Configuration
-SECRET_KEY = os.getenv("SECRET_KEY", "devhub-super-secret-key-change-in-production")
-ALGORITHM = os.getenv("ALGORITHM", "HS256")
-ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "30"))
-REFRESH_TOKEN_EXPIRE_DAYS = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "7"))
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Optional
 
-# Role definitions
+import jwt
+from fastapi import Depends, HTTPException, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+
+from .config import get_settings
+from .database import authenticate_user, get_user, get_user_by_username
+from .security import hash_password, verify_password
+
+_settings = get_settings()
+
+# Kept as module-level names for backwards compatibility with existing imports.
+SECRET_KEY = _settings.secret_key
+ALGORITHM = _settings.jwt_algorithm
+ACCESS_TOKEN_EXPIRE_MINUTES = _settings.access_token_expire_minutes
+REFRESH_TOKEN_EXPIRE_DAYS = _settings.refresh_token_expire_days
+
+bearer_scheme = HTTPBearer(auto_error=False)
+
+
 class UserRole:
     OWNER = "owner"
-    ADMIN = "admin" 
+    ADMIN = "admin"
     DEVELOPER = "developer"
     REVIEWER = "reviewer"
     VIEWER = "viewer"
     GUEST = "guest"
 
-USER_ROLES = [UserRole.OWNER, UserRole.ADMIN, UserRole.DEVELOPER, UserRole.REVIEWER, UserRole.VIEWER, UserRole.GUEST]
 
-# Role hierarchy (higher roles include lower permissions)
+USER_ROLES = [
+    UserRole.OWNER,
+    UserRole.ADMIN,
+    UserRole.DEVELOPER,
+    UserRole.REVIEWER,
+    UserRole.VIEWER,
+    UserRole.GUEST,
+]
+
 ROLE_PERMISSIONS = {
-    UserRole.OWNER: {"all": True},  # Owner has all permissions
+    UserRole.OWNER: {"all": True},
     UserRole.ADMIN: {
         "manage_workspaces": True,
         "manage_projects": True,
@@ -61,153 +73,118 @@ ROLE_PERMISSIONS = {
         "view_analytics": True,
         "use_ai_assistant": True,
     },
-    UserRole.GUEST: {
-        "view_demos": True
-    }
+    UserRole.GUEST: {"view_demos": True},
 }
 
-# In-memory user store (replace with database in production)
-# Format: {username: {"hash": ..., "role": ..., "permissions": {...}}}
+# Deprecated in-memory store retained only for import compatibility.
 users_db: Dict[str, Dict[str, Any]] = {}
 
-def verify_password(plain_password: str, hashed_password: str) -> bool:
-    """Verify a password against its hash."""
-    return hashlib.pbkdf2_hmac(
-        "sha256",
-        plain_password.encode("utf-8"),
-        os.getenv("PBKDF2_SALT", secrets.token_hex(16)).encode("utf-8"),
-        100000
-    ).decode("utf-8") == hashed_password
 
-def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
-    """Create a JWT access token."""
-    from datetime import datetime, timedelta
+def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
+    settings = get_settings()
     to_encode = data.copy()
-    if expires_delta:
-        expire = datetime.utcnow() + expires_delta
-    else:
-        expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    to_encode.update({"exp": expire})
-    try:
-        import jose
-        from jose import jwt
-        encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
-    except ImportError:
-        # Fallback: simple base64 encoding for demo
-        # Note: this encodes the Python dict repr, not JSON
-        import base64
-        encoded_jwt = base64.b64encode(str(to_encode).encode()).decode()
-    return encoded_jwt
+    expire = datetime.now(timezone.utc) + (
+        expires_delta or timedelta(minutes=settings.access_token_expire_minutes)
+    )
+    to_encode.update({"exp": expire, "iat": datetime.now(timezone.utc)})
+    return jwt.encode(to_encode, settings.secret_key, algorithm=settings.jwt_algorithm)
+
 
 def decode_token(token: str) -> Optional[dict]:
-    """Decode and validate a JWT token."""
-    # Case 1: jose library available - try real JWT verification
+    settings = get_settings()
     try:
-        import jose
-        from jose import jwt
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        username: str = payload.get("sub")
-        if username is None:
-            return None
-        return payload
-    except (ImportError, Exception):
-        pass
+        return jwt.decode(
+            token,
+            settings.secret_key,
+            algorithms=[settings.jwt_algorithm],
+            options={"require": ["exp", "sub"]},
+        )
+    except jwt.PyJWTError:
+        return None
 
-    # Case 2: Single-base64 encoding (fallback when jose not installed)
-    # Note: create_access_token fallback uses base64.b64encode(str(to_encode).encode())
-    # So the decoded text is a Python dict repr, not JSON
-    try:
-        import base64
-        decoded = base64.b64decode(token)
-        text = decoded.decode("utf-8")
-        # Try JSON first
-        try:
-            return json.loads(text)
-        except json.JSONDecodeError:
-            pass
-        # Try evaluating as Python dict repr
-        try:
-            result = eval(text, {"__builtins__": {}}, {})
-            if isinstance(result, dict):
-                return result
-        except:
-            pass
-        # Return partial info
-        return {"raw_text": text, "decoded": True, "note": "Python dict repr"}
-    except Exception:
-        pass
-
-    # Case 3: Multi-part JWT (3+ parts separated by dots)
-    try:
-        parts = token.split(".")
-        if len(parts) >= 2:
-            payload_b64 = parts[1]
-            padded = payload_b64 + "=" * (4 - len(payload_b64) % 4)
-            decoded = base64.b64decode(padded)
-            return json.loads(decoded)
-    except Exception:
-        pass
-
-    return None
 
 def authenticate(username: str, password: str) -> Optional[dict]:
-    """Authenticate a user against the users_db."""
-    if username not in users_db:
-        return None
-    user = users_db[username]
-    if not verify_password(password, user["hash"]):
-        return None
-    return user
+    """Authenticate against the persistent user store."""
+    return authenticate_user(username, password)
 
-# Current user dependency
+
 async def get_current_user(
-    authorization: str = ...
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
 ) -> Optional[dict]:
-    """Get current authenticated user from Authorization header."""
-    if not authorization or not authorization.startswith("Bearer "):
+    if credentials is None or credentials.scheme.lower() != "bearer":
         return None
-    
-    token = authorization[7:]  # Remove "Bearer " prefix
-    payload = decode_token(token)
-    if payload is None:
+    payload = decode_token(credentials.credentials)
+    if not payload:
         return None
-    
-    username: str = payload.get("sub")
-    if username is None:
+    subject = payload.get("sub")
+    if subject is None:
         return None
-    
-    user = authenticate(username, "")
-    if user is None:
+    user = get_user_by_username(str(subject))
+    if user is None and str(subject).isdigit():
+        user = get_user(int(subject))
+    if user is None or user.get("disabled") or not user.get("is_active", True):
         return None
-    
     return user
 
-def check_permission(user: dict, permission: str) -> bool:
-    """Check if a user has a specific permission."""
+
+async def require_authenticated_user(
+    current_user: Optional[dict] = Depends(get_current_user),
+) -> dict:
+    if current_user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return current_user
+
+
+def check_permission(user: dict | None, permission: str) -> bool:
     if not user:
         return False
-    
     role = user.get("role", UserRole.VIEWER)
-    
-    # Owner has all permissions
     if role == UserRole.OWNER:
         return True
-    
-    # Check role-based permissions
-    user_permissions = ROLE_PERMISSIONS.get(role, {})
-    if user_permissions.get("all", False):
+    permissions = ROLE_PERMISSIONS.get(role, {})
+    if permissions.get("all", False):
         return True
-    
-    return user_permissions.get(permission, False)
+    return bool(permissions.get(permission, False))
+
 
 def require_permission(permission: str):
-    """Dependency to check permission."""
-    def dependency(current_user = ...):
-        if not check_permission(current_user, permission):
-            from fastapi import HTTPException
+    async def dependency(current_user: dict = Depends(require_authenticated_user)) -> dict:
+        if current_user is None:
             raise HTTPException(
-                status_code=403,
-                detail=f"Missing required permission: {permission}"
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        if not check_permission(current_user, permission):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Missing required permission: {permission}",
             )
         return current_user
+
     return dependency
+
+
+__all__ = [
+    "SECRET_KEY",
+    "ALGORITHM",
+    "ACCESS_TOKEN_EXPIRE_MINUTES",
+    "REFRESH_TOKEN_EXPIRE_DAYS",
+    "UserRole",
+    "USER_ROLES",
+    "ROLE_PERMISSIONS",
+    "users_db",
+    "hash_password",
+    "verify_password",
+    "create_access_token",
+    "decode_token",
+    "authenticate",
+    "get_current_user",
+    "require_authenticated_user",
+    "check_permission",
+    "require_permission",
+]
