@@ -39,20 +39,23 @@ RLS on all seven tables). Production logs showed 0 5xx/0 tracebacks.
   web services only), and Vercel env vars reference only the Render backends.
   No application, deployment, environment variable, integration or scheduled
   job depends on the old Supabase project.
-- **Internal inspection: blocked on project-scoped access.** The MCP Supabase
-  connection available in this environment is bound to a *different* project,
-  and no Supabase access token, CLI credential or retained khhl database URL
-  was available, so khhl's tables/records/auth users/storage/edge functions
-  could not be inventoried or exported from here. (Read-only probes were made
-  against that other MCP-bound project only; nothing was modified or exported
-  from it.) A public unauthenticated probe of khhl returned `401` (active
-  project, keys required; no data inferred).
-- **Verdict: safe to delete from the dependency standpoint; do not delete yet.**
-  Before deletion, export khhl's data/configuration once via project-scoped
-  access (dashboard, Supabase CLI with a scoped token, or rebinding MCP to
-  khhl), or explicitly accept that any residual khhl-only data is disposable.
-  Deletion itself still requires separate explicit approval. Supabase was not
-  deleted and no other Supabase project was modified.
+- **Internal inventory: completed via authenticated Supabase CLI** (the
+  earlier MCP-bound-to-a-different-project blocker is resolved; that other
+  project, PhysioMotion-AI, was not modified). `DevHub-AI`
+  (`khhlmqrkmvfmvbsrdmtv`, eu-west-1, ACTIVE_HEALTHY, PostgreSQL 17) is
+  effectively empty: **0 public tables**, 0 auth users/identities/sessions/
+  refresh tokens/MFA factors, 0 storage buckets/objects, 0 edge functions,
+  0 secrets, 0 vault secrets, no policies/triggers, no applied migrations,
+  `pg_cron` not installed (no scheduled jobs), and only default extensions
+  installed. The sole public function is Supabase's default `rls_auto_enable`
+  helper. Database size is 11 MB (platform overhead). A full export
+  (project metadata, the 4 default API keys, secrets/functions lists, schema
+  inventory, and auth/storage data exports — all empty) is retained locally
+  in `backups/supabase-khhl-pre-decommission-20261224-133133/` (mode
+  `0700`/`0600`, gitignored, with `MANIFEST.sha256`); no values were printed.
+- **Verdict: safe to delete, pending explicit approval.** Nothing depends on
+  the project (see above) and its contents are inventoried and exported.
+  The project was **not** deleted in this audit.
 
 ## Approved strategy: clean start
 
@@ -251,11 +254,10 @@ Render data. Production Render remains at deploy `dep-dcjc3vks728c73abfb8g`
 
 ## Remaining follow-ups and required approvals
 
-1. **Supabase deletion (separate approval required):** export
-   `khhlmqrkmvfmvbsrdmtv` internally once via project-scoped access (the MCP
-   connection available here is bound to a different project; no khhl token or
-   DB URL was retained), or explicitly accept residual khhl-only data as
-   disposable. Dependency-side evidence shows nothing depends on it.
+1. **Supabase deletion (separate approval required):** internal inventory and
+   secure export completed via authenticated Supabase CLI — the project is
+   effectively empty and nothing depends on it. Deletion awaits explicit
+   approval; the project has not been deleted.
 2. **Production Render `autoDeploy` decision:** currently off (manual backend
    deploys). Re-enable deliberately when ready; Vercel production auto-deploys
    on merges to `main`.
