@@ -89,13 +89,11 @@ the runtime role under RLS.
 
 ## Backend deployment (Render)
 
-Production (existing service; **changes require separate approval**):
-- Build: `pip install -e .` (the existing production service is still on the
-  legacy `poetry install --no-root` command with no lockfile; switch only as
-  part of the approved cutover).
+Production (cutover completed 2026-12-24; further changes require separate approval):
+- Build: `pip install -e .` (switched from the legacy
+  `poetry install --no-root` command as part of the approved cutover).
 - Start: `uvicorn main:app --host 0.0.0.0 --port $PORT`
-- Runtime: `PYTHON_VERSION=3.12.8`; `/health/ready` is the health check path
-  (the existing production service has no health check path configured yet).
+- Runtime: `PYTHON_VERSION=3.12.8`; `/health/ready` is the health check path.
 - Environment variable **names** required before deploying the hardened code:
   `ENVIRONMENT=production`, `DATABASE_URL` (runtime role only),
   `DB_SSL_MODE=require` (or `verify-full` with CA), `CORS_ORIGINS` (explicit
@@ -106,12 +104,11 @@ Production (existing service; **changes require separate approval**):
   service or rely on it at request time.
 - Health checks: `/health` (liveness) and `/health/ready` (database readiness,
   sanitized `503` on failure).
-- **Auto-deploy hazard:** the production Render service is still connected to
-  `main` with `autoDeploy: yes`. Merging PR #1 before configuring production
-  env/health/build would deploy the hardened code to production, which now
-  fails closed without `ENVIRONMENT`/strong `SECRET_KEY`/explicit
-  `CORS_ORIGINS` (and still points at the old Supabase URL). Disable autoDeploy
-  or complete the approved cutover sequence before any merge.
+- **Auto-deploy:** the production Render service **had** `autoDeploy: yes` on
+  `main`; it was disabled before the PR #1 merge and remains off (manual
+  backend deploys). Vercel production is Git-connected to `main` and
+  auto-deploys the frontend on merges. Re-enable Render autoDeploy only
+  deliberately.
 
 Staging:
 - Use the staging-only [`render.yaml`](../render.yaml) Blueprint and
@@ -217,28 +214,42 @@ Clean-start and hardening items completed locally/staging:
 - [x] Separate free-tier Render staging service `devhub-ai-staging` and
       separate Vercel staging project deployed; restricted staging runtime URL
       configured.
-- [x] Existing production Render services, production Vercel project, legacy
-      Singapore database, Supabase, and local SQLite verified untouched.
+Production cutover completed 2026-12-24 under explicit approval:
 
-Remaining production steps (require separate explicit approval):
-
-- [ ] Immediate containment for the legacy production default JWT secret
-      (pause old service or inject a strong `SECRET_KEY`) and disable/control
-      Render autoDeploy before any merge.
-- [ ] Review and merge draft PR #1 if approved.
-- [ ] Production pre-cutover Neon backup/branch taken and restore-tested in
-      scratch; `neondb` migrated from `0001_current_app` to
-      `0002_security_hardening` with owner credential.
-- [ ] Production `devhub_app` least-privilege role provisioned and password
+- [x] Containment for the legacy production default JWT secret: production
+      `autoDeploy` disabled, old service suspended, strong `SECRET_KEY`
+      injected before the hardened deploy (the vulnerable revision `a2de36d8`
+      was not restored).
+- [x] PR #1 reviewed and merged (`aa7aa407`).
+- [x] Pre-cutover Neon backup taken and restore-tested in scratch; `neondb`
+      migrated from `0001_current_app` to `0002_security_hardening` with owner
+      credential; zero pre-existing rows.
+- [x] Production `devhub_app` least-privilege role provisioned and password
       stored securely (owner credential kept out of Render).
-- [ ] Production Render build/health/env updated: `pip install -e .`, health
+- [x] Production Render build/health/env updated: `pip install -e .`, health
       check `/health/ready`, `PYTHON_VERSION=3.12.8`, runtime `DATABASE_URL`,
       `ENVIRONMENT=production`, `DB_SSL_MODE=require`, explicit HTTPS
-      `CORS_ORIGINS`, strong `SECRET_KEY`, preserved `PBKDF2_SALT`.
-- [ ] Approved revision deployed; `/health` and `/health/ready` verified with
-      runtime role; approved production smoke checks passed.
-- [ ] Previous deployment revision and rollback path recorded (including
-      pre-`0002` DB restore before any app rollback); legacy Singapore DB,
-      Supabase, old Render resources and local SQLite preserved untouched.
-- [ ] No paid resources purchased; no production data import/password reset/
-      deletion/deploy occurred without separate approval.
+      `CORS_ORIGINS`, strong `SECRET_KEY`, preserved `PBKDF2_SALT`; legacy
+      `JWT_SECRET`/`GEMINI_API_KEY` env vars removed.
+- [x] Merged revision deployed (`dep-dcmcigjl550s7388i3kg`); `/health` and
+      `/health/ready` verified with runtime role; production smoke passed
+      19/19 synthetic steps (auth, RLS persistence, isolation, rate limits).
+- [x] Vercel production/preview isolation: Production `NEXT_PUBLIC_API_URL`
+      points at the production backend, Preview at the staging backend.
+- [x] Fresh post-cutover Neon backup restore-verified
+      (`backups/post-cutover-20261224-130158.dump`).
+- [x] Legacy Singapore DB, separate `devhub-ai` Render service, Supabase
+      project and local SQLite preserved untouched by the cutover.
+- [x] No paid resources purchased; no production data import/password reset
+      occurred.
+
+Remaining follow-ups (require separate approval):
+
+- [ ] Supabase `khhlmqrkmvfmvbsrdmtv` internal export, then deletion.
+      Dependency audit found no application/deployment/env/integration/job
+      dependence; deletion still requires project-scoped export or explicit
+      acceptance that residual khhl-only data is disposable.
+- [ ] Decide whether to re-enable production Render `autoDeploy` (currently
+      off, so backend deploys are manual; Vercel production still auto-deploys
+      on merges to `main`).
+- [ ] Decommission legacy resources only with separate approval.

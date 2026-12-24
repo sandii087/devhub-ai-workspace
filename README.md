@@ -93,6 +93,8 @@ Staging and production fail closed: both require PostgreSQL, a strong
 non-default `SECRET_KEY`, explicit HTTPS CORS origins and remote TLS; hosted
 platforms without `ENVIRONMENT` are treated as production. Code review and
 evaluation are deterministic and rule-based; LLM integration is a separate
-milestone. Production cutover requires separate approval. The approved
-clean-start strategy does not import local SQLite data; the existing Render
-service, legacy Singapore database and Supabase project are preserved.
+milestone. Production cutover completed on 2026-12-24 (PR #1 merged; production
+live on Neon Ohio with forced RLS). The approved clean-start strategy does not
+import local SQLite data. The legacy Singapore database is preserved untouched;
+the old Supabase project was audited dependency-free and kept pending a
+separate export/deletion approval.

@@ -7,7 +7,7 @@ Use separate PostgreSQL credentials for administration and runtime:
 | Purpose | Credential | Used by |
 |---|---|---|
 | Schema, backups, imports | Database owner / migration role (the Neon project owner or a dedicated migration role) | `alembic`, `scripts/migrate_sqlite_to_postgres.py`, `pg_dump`/restore, role provisioning. Never put this credential in the long-running web service environment. |
-| Application runtime (production) | `devhub_app` | Production Render web service `DATABASE_URL` only (not created yet; requires cutover approval). |
+| Application runtime (production) | `devhub_app` | Production Render web service `DATABASE_URL` only (provisioned at the 2026-12-24 cutover). |
 | Application runtime (staging) | `devhub_app_staging` | Isolated staging service `DATABASE_URL` only; provisioned in `devhub_staging`. |
 
 The runtime role is intentionally unable to run migrations, reset sequences with
@@ -171,11 +171,12 @@ Regression coverage lives in `tests/integration/test_rls.py`,
 - Rotate any credential that may have been echoed into session output and
   re-verify connectivity through a redacting check.
 
-## Production secret containment
+## Production secret containment (resolved at cutover)
 
-The existing production Render service on `main` predates fail-closed settings
-and does not have `ENVIRONMENT`/`SECRET_KEY` configured. The current production
-code path must be treated as using the legacy default JWT secret. Immediate
-containment (pausing the old service or injecting a strong secret) and the
-production cutover require separate explicit approval; see
-[READINESS_REPORT.md](READINESS_REPORT.md).
+Resolved during the approved 2026-12-24 cutover: production Render
+`autoDeploy` was disabled and the legacy service (which predated fail-closed
+settings and used the default JWT secret) was suspended; a strong generated
+`SECRET_KEY` and the secure production environment were injected **before**
+the hardened revision was deployed, so the vulnerable revision never served
+again and was not restored. Production now runs only fail-closed code with a
+strong non-default `SECRET_KEY`. See [READINESS_REPORT.md](READINESS_REPORT.md).
