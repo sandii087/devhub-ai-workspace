@@ -245,10 +245,12 @@ Production cutover completed 2026-12-24 under explicit approval:
 
 Remaining follow-ups (require separate approval):
 
-- [ ] Supabase `khhlmqrkmvfmvbsrdmtv` internal export, then deletion.
-      Dependency audit found no application/deployment/env/integration/job
-      dependence; deletion still requires project-scoped export or explicit
-      acceptance that residual khhl-only data is disposable.
+- [x] Supabase `khhlmqrkmvfmvbsrdmtv` internal inventory and export completed
+      via authenticated CLI: project is effectively empty (0 tables, 0 auth
+      users, 0 storage objects, 0 edge functions/secrets); export retained in
+      gitignored `backups/supabase-khhl-pre-decommission-20261224-133133/`.
+- [ ] Delete Supabase `khhlmqrkmvfmvbsrdmtv` — safe per dependency + inventory
+      audit, but requires separate explicit approval. Not deleted yet.
 - [ ] Decide whether to re-enable production Render `autoDeploy` (currently
       off, so backend deploys are manual; Vercel production still auto-deploys
       on merges to `main`).
